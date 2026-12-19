@@ -159,6 +159,7 @@ function rijtijdProfiel(profiel, a, b, type) {
 
 // rijtijden per halte (sec), km per halte langs de route en de vertrektijden
 export function herbereken(lijn) {
+  if (lijn.patroon) oudPatroon(lijn);
   const type = TYPE[lijn.typeId] || TYPE.citealle;
   const mod = MODI[lijn.modus];
   const pts = lijn.route.pts;
@@ -238,54 +239,31 @@ export const FREQS = [5, 7.5, 10, 15, 20, 30, 60, 90, 120];
 // begin van de cyclus per richting (minuten na middernacht, het raster herhaalt zich met het interval). Heen: de
 // minuut over het uur; terug standaard een half interval later (bij elke 2 uur dus een uur later). Weergave: % 60.
 export const cyclusAnker = (lijn, r) => {
-  const m0 = ((lijn.offset || 0) % 60 + 60) % 60;
+  const m0 = ((lijn.offset || 0) % 60 + 60) % 60 + 60 * (lijn.offsetUur || 0);
   return r ? m0 + Math.round((lijn.interval?.dal || 30) / 2) + (lijn.offsetTerug || 0) : m0;
 };
 export const cyclusMinuut = (lijn, r) => ((cyclusAnker(lijn, r) % 60) + 60) % 60;
-// Handmatig uurpatroon per richting (lijn.patroon[r] = minuten over het uur, voor het dal). Opgeslagen los van
-// offset/offsetTerug, zodat verschuiven (hele lijn, afstemmen op het spoor, verzoeken) gewoon blijft werken.
-const mod60 = m => ((m % 60) + 60) % 60;
-const schuifVan = (lijn, r) => (lijn.offset || 0) + (r ? lijn.offsetTerug || 0 : 0);
-export const handPatroon = (lijn, r) => lijn.patroon?.[r]?.length ? [...new Set(lijn.patroon[r].map(m => mod60(m + schuifVan(lijn, r))))].sort((a, b) => a - b) : null;
-export function zetPatroon(lijn, r, minuten) {
-  lijn.patroon = lijn.patroon || [null, null];
-  lijn.patroon[r] = minuten?.length ? [...new Set(minuten.map(m => mod60(Math.round(m * 2) / 2 - schuifVan(lijn, r))))] : null;
-  if (!lijn.patroon[0] && !lijn.patroon[1]) delete lijn.patroon;
+// Schema per rit: aankomst en vertrek bij elke halte, in minuten na het vertrek bij de eerste halte
+export function ritTijden(lijn, r) {
+  const n = lijn.haltes.length, t = lijn.tr?.[r] || lijn.t, dw = lijn.halteWacht || {};
+  const h = (lijn._halteTijd || 0) + (lijn.modus === 'bus' && lijn.chauffeurControle ? 5 : 0);
+  return Array.from({ length: n }, (_, i) => ({ aan: i ? (t[i] - (i < n - 1 ? h : 0)) / 60 : null, weg: i < n - 1 ? t[i] / 60 + (dw[`${r}:${i}`] || 0) : null, min: t[i] / 60 }));
 }
-// het uurpatroon zoals het rijdt: handmatig, of de automatische ritten in het daluur (12-13 uur; anders het eerste uur met ritten)
-export function uurPatroon(lijn, r) {
-  const h = handPatroon(lijn, r); if (h) return h;
-  const v = lijn.vertrek?.[r] || [];
-  let uur = v.filter(x => x >= 720 && x < 780);
-  if (!uur.length && v.length) { const b = Math.floor(v[0] / 60) * 60; uur = v.filter(x => x >= b && x < b + 60); }
-  return [...new Set(uur.map(mod60))].sort((a, b) => a - b);
+// eerste rit in het ritme zetten (minuten na middernacht). Heen: het anker mag tot 6 uur na middernacht liggen, zodat
+// ook elke 1,5 of 2 uur het juiste uur gekozen kan worden; de terugrichting blijft staan.
+export function zetEersteRit(lijn, r, v) {
+  if (r) { lijn.offsetTerug = (lijn.offsetTerug || 0) + v - cyclusAnker(lijn, 1); lijn.eersteTerug = v; return; }
+  const terug = cyclusAnker(lijn, 1), m = ((v % 360) + 360) % 360;
+  lijn.offset = m % 60; lijn.offsetUur = Math.floor(m / 60); lijn.eerste = v;
+  lijn.offsetTerug = (lijn.offsetTerug || 0) + terug - cyclusAnker(lijn, 1);
 }
-// minuten voor een periode met interval i, als het patroon geldt bij het dalinterval iDal: vaker = gaten opvullen
-// (om de i minuten, niet te dicht op de volgende), minder vaak = om de zoveel ritten uit het patroon
-export function patroonVoor(pat, iDal, i) {
-  if (!i || i >= 999 || !pat.length) return [];
-  if (i === iDal) return pat;
-  if (i >= 60) return [pat[0]];
-  if (i > iDal) { const stap = Math.max(1, Math.round(i / iDal)); return pat.filter((_, k) => k % stap === 0); }
-  const uit = [];
-  for (let k = 0; k < pat.length; k++) {
-    const a = pat[k], b = k + 1 < pat.length ? pat[k + 1] : pat[0] + 60;
-    for (let t = a; t === a || t <= b - i / 2 + 1e-9; t += i) uit.push(mod60(t));
-  }
-  return [...new Set(uit)].sort((a, b) => a - b);
-}
-const dalInterval = (lijn, pat) => { const d = lijn.interval?.dal; return d > 0 && d < 999 ? d : 60 / Math.max(1, pat.length); };
-function patroonRitten(lijn, pat, iv) {
-  const iDal = dalInterval(lijn, pat), kand = [];
-  for (const i of new Set([...Object.values(lijn.interval || {}), 60])) {
-    if (!i || i >= 999) continue;
-    if (i > 60) { for (let t = pat[0]; t <= lijn.laatste; t += i) kand.push([t, i]); continue; } // elke 1,5 of 2 uur
-    const min = patroonVoor(pat, iDal, i);
-    for (let u = Math.floor(lijn.eerste / 60); u * 60 <= lijn.laatste; u++) for (const m of min) kand.push([u * 60 + m, i]);
-  }
-  const uit = new Set();
-  for (const [t, i] of kand) if (t >= lijn.eerste && t <= lijn.laatste && iv(t).i === i) uit.add(Math.round(t * 2) / 2);
-  return [...uit].sort((a, b) => a - b);
+// oude saves (19 dec) met een handmatig uurpatroon per minuut: omzetten naar het ritme (eerste vertrek van het patroon)
+function oudPatroon(lijn) {
+  const p = lijn.patroon; delete lijn.patroon;
+  const e = r => p?.[r]?.length ? Math.min(...p[r].map(m => ((m + (lijn.offset || 0) + (r ? lijn.offsetTerug || 0 : 0)) % 60 + 60) % 60)) : null;
+  const e0 = e(0), e1 = e(1), terug = cyclusAnker(lijn, 1);
+  if (e0 != null) { lijn.offset = e0; lijn.offsetUur = 0; }
+  lijn.offsetTerug = (lijn.offsetTerug || 0) + (e1 != null ? e1 - (terug % 60 + 60) % 60 : 0) + terug - cyclusAnker(lijn, 1);
 }
 export function vertrekken(lijn) {
   // beide richtingen; [richting][minuten]
@@ -307,10 +285,8 @@ export function vertrekken(lijn) {
     const id = weekendDienst && (p.id === 'ochtendspits' || p.id === 'avondspits') ? 'dal' : p.id;
     return { i: lijn.interval[id] ?? lijn.interval.avond ?? 60, tot: p.tot }; };
   for (let r = 0; r < ritRichtingen(lijn); r++) {
-    const pat = handPatroon(lijn, r);
-    if (pat) { uit[r] = patroonRitten(lijn, pat, iv); continue; } // handmatig uurpatroon gaat voor het raster
     const m = cyclusAnker(lijn, r);
-    let t = lijn.eerste;
+    let t = r && lijn.eersteTerug != null ? lijn.eersteTerug : lijn.eerste;
     // eerste rit op of na 'eerste' die in het patroon past
     while (t <= lijn.laatste) {
       const { i, tot } = iv(t);

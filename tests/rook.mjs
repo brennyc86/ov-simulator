@@ -138,20 +138,19 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
   document.querySelector('[data-paneel="lijnen"]').click(); document.querySelector(`[data-actie="toon-lijn"][data-id="${l.id}"]`)?.click(); await wacht(200);
   const t = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' ');
   log('eigen lijnpaneel', l.naam, '|', t.slice(t.indexOf('Drukte en'), t.indexOf('Drukte en') + 260), '|', t.slice(t.indexOf('Deze maand'), t.indexOf('Deze maand') + 200));
-  // lijnnummer wijzigen en uurpatroon aanpassen (H-notatie), daarna weer automatisch
+  // lijnnummer wijzigen, ritschema: eerste rit in het ritme en later vertrekken bij een halte (alles erna schuift mee)
   const wz = (sel, v) => { const i = document.querySelector(sel); if (!i) { fouten.push('niet gevonden: ' + sel); return; } i.value = v; i.dispatchEvent(new window.Event('change')); };
   const nrOud = l.nr; wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, 'X' + nrOud); await wacht(50);
   if (l.nr !== 'X' + nrOud) fouten.push(`lijnnummer niet gewijzigd: ${l.nr}`);
-  const ritOud = l.vertrek[0].length, patOud = (await import('../js/spel.js')).uurPatroon(l, 0);
-  wz(`[data-wijzig="patroon"][data-id="${l.id}"][data-r="0"][data-k="0"]`, '7'); await wacht(50);
-  document.querySelector(`[data-actie="patroon-erbij"][data-id="${l.id}"][data-r="0"]`)?.click(); await wacht(50);
-  const S1 = await import('../js/spel.js'), patNu = S1.uurPatroon(l, 0), heen12 = l.vertrek[0].filter(v => v >= 720 && v < 780).map(S1.klok);
-  const tp = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '), hp = tp.indexOf('Uurpatroon');
-  log('uurpatroon', patOud.join(','), '→', patNu.join(','), '| 12-13 uur:', heen12.join(' '), '| ritten heen', ritOud, '→', l.vertrek[0].length, '|', tp.slice(hp, hp + 40), '…', (tp.match(/H\+\d:\d\d/) || ['geen H+1'])[0]);
-  if (!patNu.includes(7) || patNu.length !== patOud.length + 1 || !heen12.some(x => x.endsWith(':07'))) fouten.push('uurpatroon niet toegepast');
-  document.querySelector(`[data-actie="patroon-auto"][data-id="${l.id}"][data-r="0"]`)?.click(); await wacht(50);
-  if (S1.handPatroon(l, 0)) fouten.push('automatisch zette het patroon niet terug');
-  log('na automatisch:', S1.uurPatroon(l, 0).join(','), '| nr', l.nr, '| fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
+  const S1 = await import('../js/spel.js'), hT = m => { const u = Math.floor(m / 60 + 1e-9); return `H${u ? '+' + u : ''}:${String(Math.floor(m - u * 60 + 1e-9)).padStart(2, '0')}`; };
+  const ritOud = l.vertrek[0].length; wz(`[data-wijzig="schema-eerste"][data-id="${l.id}"][data-r="0"]`, '06:10'); await wacht(50);
+  const tt0 = S1.ritTijden(l, 0), b0 = l.vertrek[0][0] % 60, k = Math.min(2, tt0.length - 2);
+  wz(`[data-wijzig="schema-weg"][data-id="${l.id}"][data-r="0"][data-i="${k}"]`, hT(b0 + tt0[k].weg + 3)); await wacht(50);
+  const tt1 = S1.ritTijden(l, 0), schuif = tt1.at(-1).aan - tt0.at(-1).aan;
+  const tp = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '), hp = tp.indexOf('Dit schema');
+  log('schema', tp.slice(hp, hp + 70), '| eerste heen', S1.klok(l.vertrek[0][0]), '| ritten heen', ritOud, '→', l.vertrek[0].length, '| vertrek halte', k, '+3 → eindpunt', schuif.toFixed(1), 'min later | wacht', JSON.stringify(l.halteWacht));
+  if (!l.vertrek[0].some(v => v % 60 === 10) || Math.abs(schuif - 3) > 0.6 || hp < 0) fouten.push('ritschema niet toegepast');
+  log('schema klaar | nr', l.nr, '| fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
 // nieuwe lijn bouwen: trein Amersfoort Centraal -> Amsterdam Centraal, met 'overal stoppen'
 if (process.env.BOUW !== '0') { const G = await import('../js/geo.js'); const S0 = await import('../js/spel.js'); const sp = globalThis.__ovTest.spel;
   const st = n => globalThis.__ovTest.stations.find(s => s.n === n);
