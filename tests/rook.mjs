@@ -157,10 +157,20 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
   globalThis.__ovTest.openPaneel('station', { naam: st1.n, p: st1.p, x: st1.x, y: st1.y }); await wacht(100);
   const ts = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '), kiesSt = document.querySelector(`#paneel-inhoud [data-wijzig="perron"][data-id="${l.id}"]`);
   const rijenSt = document.querySelectorAll('#paneel-inhoud table tr').length;
-  if (kiesSt) { kiesSt.value = '1'; kiesSt.dispatchEvent(new window.Event('change')); await wacht(80); }
+  const keus = kiesSt?.querySelectorAll('option')[1]?.getAttribute('value');
+  if (kiesSt) { kiesSt.value = keus; kiesSt.dispatchEvent(new window.Event('change')); await wacht(80); }
   const kiesNa = document.querySelector(`#paneel-inhoud [data-wijzig="perron"][data-id="${l.id}"]`);
   log('sporen: in lijnschema', inLijn, 'keuzelijsten | station', st1.n, rijenSt, 'rijen |', ts.slice(ts.indexOf(' Aan'), ts.indexOf(' Aan') + 160), '| perron', JSON.stringify(l.perron), '| na kiezen', kiesNa?.value);
-  if (!inLijn || !kiesSt || !l.perron || !Object.values(l.perron).includes(1) || kiesNa?.value !== '1') fouten.push('perronspoor kiezen werkt niet');
+  if (!inLijn || !kiesSt || !l.perron || !Object.values(l.perron).map(String).includes(keus) || kiesNa?.value !== keus) fouten.push('perronspoor kiezen werkt niet');
+  // echte perronsporen uit de dienstregeling, en zelf het aantal zetten
+  for (const naam of ['Hilversum', 'Utrecht Centraal', 'Naarden-Bussum', 'Baarn', 'Stavoren']) { const st = globalThis.__ovTest.stations.find(x => x.n === naam && x.s === 'trein'); if (!st) { log('station niet gevonden', naam); continue; }
+    globalThis.__ovTest.openPaneel('station', { naam: st.n, p: st.p, x: st.x, y: st.y }); await wacht(50);
+    const t2 = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '), m = t2.match(/(\d+) perronsporen \(([^)]*)\)/);
+    log('station', naam, '| osm-sporen', st.p, '|', m ? `${m[1]} perronsporen (${m[2].slice(0, 90)})` : 'geen treinen in beeld', '| botsingen ⚠', (t2.match(/⚠/g) || []).length - 1);
+    if (naam === 'Hilversum') { if (m && m[1] !== '5') fouten.push('Hilversum heeft geen 5 perronsporen');
+      const inv = document.querySelector('#paneel-inhoud [data-wijzig="sporen-aantal"]'); if (inv) { inv.value = '6'; inv.dispatchEvent(new window.Event('change')); await wacht(50);
+        const t3 = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '); log('Hilversum zelf 6:', (t3.match(/\d+ perronsporen \([^)]*\)/) || ['?'])[0]); if (!/6 perronsporen \(zelf/.test(t3)) fouten.push('eigen aantal sporen werkt niet');
+        const inv2 = document.querySelector('#paneel-inhoud [data-wijzig="sporen-aantal"]'); inv2.value = ''; inv2.dispatchEvent(new window.Event('change')); await wacht(50); } } }
   log('sporen klaar | fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
 // nieuwe lijn bouwen: trein Amersfoort Centraal -> Amsterdam Centraal, met 'overal stoppen'
 if (process.env.BOUW !== '0') { const G = await import('../js/geo.js'); const S0 = await import('../js/spel.js'); const sp = globalThis.__ovTest.spel;

@@ -2,6 +2,12 @@ name: Kaartdata en dienstregeling verversen
 
 on:
   workflow_dispatch:
+    inputs:
+      alleen:
+        description: "alles, of alleen de dienstregeling (gtfs: snel, OSM-kaartdata blijft staan)"
+        type: choice
+        options: [alles, gtfs]
+        default: alles
   schedule:
     - cron: "17 3 1 * *"   # elke 1e van de maand
 
@@ -59,6 +65,7 @@ jobs:
           path: uit
 
   osm:
+    if: github.event_name != 'workflow_dispatch' || inputs.alleen != 'gtfs'
     runs-on: ubuntu-latest
     timeout-minutes: 330  # NL, BE, LU volledig + het landelijke spoornet van DE en FR (in stukken)
     steps:

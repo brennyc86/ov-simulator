@@ -198,6 +198,8 @@ def main():
             return sid
         return s.get("parent_station") or sid
 
+    # treinritten: ook het perronspoor (platform_code van de halte binnen het station) bewaren
+    trein_rit = {tid: modus(routes[v[0]].get("route_type", "3")) == "trein" for tid, v in trips.items()}
     ritten = defaultdict(list)
     n = 0
     for r in lees(zf, "stop_times.txt", maxr):
@@ -207,7 +209,8 @@ def main():
         t = tijd_sec(r["departure_time"]) or tijd_sec(r["arrival_time"])
         if t is None:
             continue
-        ritten[tid].append((int(r["stop_sequence"]), halte_sleutel(r["stop_id"]), t))
+        pc = sys.intern((stops.get(r["stop_id"]) or {}).get("platform_code", "") or "") if trein_rit[tid] else ""
+        ritten[tid].append((int(r["stop_sequence"]), halte_sleutel(r["stop_id"]), t, pc))
         n += 1
         if n % 2_000_000 == 0:
             print(f"  … {n} halteringen", flush=True)
@@ -218,17 +221,19 @@ def main():
     for tid, rij in ritten.items():
         rij.sort()
         # dubbele haltes achter elkaar (aankomst/vertrek op ander perron) samenvoegen
-        volg, tijden = [], []
-        for _, h, t in rij:
+        volg, tijden, sp = [], [], []
+        for _, h, t, pc in rij:
             if volg and volg[-1] == h:
                 tijden[-1] = t
+                sp[-1] = pc or sp[-1]
                 continue
             volg.append(h)
             tijden.append(t)
+            sp.append(pc)
         if len(volg) < 2:
             continue
         route_id, richting, shape, kop = trips[tid]
-        patronen[(route_id, richting)][tuple(volg)].append((tijden, shape, kop))
+        patronen[(route_id, richting)][tuple(volg)].append((tijden, shape, kop, sp))
     del ritten
 
     gekozen = []  # (route_id, richting, volg, ritten)
@@ -308,7 +313,30 @@ def main():
                 plat += [x - px, y - py]
                 px, py = x, y
             rich["vorm"] = plat
+        # perronspoor per halte: het meest gebruikte spoor van deze ritten (alleen treinen met platform_code)
+        sporen = [Counter(r[3][k] for r in rr if r[3][k]).most_common(1) for k in range(len(volg))]
+        if any(sporen):
+            rich["sp"] = [x[0][0] if x else "" for x in sporen]
         lijn["r"].append(rich)
+
+    # perronsporen per treinstation: de platform_codes van de haltes binnen het station (bv. Hilversum 1-5)
+    kinderen = defaultdict(set)
+    for sid, st in stops.items():
+        if st.get("parent_station") and (st.get("platform_code") or "").strip():
+            kinderen[st["parent_station"]].add(st["platform_code"].strip())
+    def natuurlijk(c):
+        m = re.match(r"(\d+)(.*)", c)
+        return (int(m.group(1)), m.group(2)) if m else (10**6, c)
+    sporen_uit = []
+    pad_sp = os.path.join(a.uit, "sporen.json")
+    if a.toevoegen and os.path.exists(pad_sp):
+        sporen_uit = json.load(open(pad_sp, encoding="utf-8"))["s"]
+    for sleutel, idx in halte_idx.items():
+        if "trein" in haltes[idx][3] and kinderen.get(sleutel):
+            sporen_uit.append([haltes[idx][0], haltes[idx][1], haltes[idx][2], sorted(kinderen[sleutel], key=natuurlijk)])
+    with open(pad_sp, "w", encoding="utf-8") as f:
+        json.dump({"uitleg": "[stationsnaam, x, y, [perronsporen]] uit GTFS platform_code", "s": sporen_uit}, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"  {len(sporen_uit)} treinstations met perronsporen", flush=True)
 
     vervoerders = []
     for ag, lijnen in per_vervoerder.items():

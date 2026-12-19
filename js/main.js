@@ -35,7 +35,7 @@ import { muziekAan, muziekUit, muziekSpeelt, zetLiedje, LIEDJES } from './muziek
 import { Territorium, gebied as gebiedVlak, binnen as gebiedBinnen } from './territorium.js';
 import { vervoerdersIn, gebiedVan, stationsnaam, LIJNJAREN, LIJNJAREN_DEEL } from './historie.js';
 import { genereerVervoerder } from './genereer.js';
-import { perronAantal, wijsToe, bezetting } from './sporen.js';
+import { perronAantal, wijsToe, bezetting, spoorIndeling } from './sporen.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -108,7 +108,9 @@ async function laadData() {
   D.spoorIndex = (await json('data/spoor/index.json'))?.delen || null;
   const [spoor, st, w, pl, ve, ha, vv, hi, vl, pr] = await Promise.all([D.spoorIndex ? null : 'data/spoor.json', 'data/stations.json', 'data/wissels.json',
     'data/plaatsen.json', 'data/veren.json', 'data/haltes.json', 'data/vervoerders.json', 'data/historie.json', 'data/vliegvelden.json', 'data/perrons.json'].map(p => p ? json(p) : Promise.resolve(null)));
-  const [po, hs, tr, sg, bb, vz, gz] = await Promise.all(['data/polders.json', 'data/historisch.json', 'data/trolley.json', 'data/stationsgebouwen.json', 'data/bebouwing.json', 'data/voorzieningen.json', 'data/grenzen.json'].map(json));
+  const [po, hs, tr, sg, bb, vz, gz, sj] = await Promise.all(['data/polders.json', 'data/historisch.json', 'data/trolley.json', 'data/stationsgebouwen.json', 'data/bebouwing.json', 'data/voorzieningen.json', 'data/grenzen.json', 'data/sporen.json'].map(json));
+  D.echteSporen = new Map(); // echte perronsporen per treinstation (GTFS), op een raster van 1 km
+  for (const [n, x, y, c] of sj?.s || []) { const k = Math.floor(x / 1000) + ',' + Math.floor(y / 1000); if (!D.echteSporen.has(k)) D.echteSporen.set(k, []); D.echteSporen.get(k).push({ n, x, y, c }); }
   D.grenzen = gz; // land, provincie, regio en gemeente (voor het territorium en het kiezen van een lege regio)
   // bestemmingen (musea, zwembaden, winkelcentra ...) voor de kaart en voor opdrachten
   D.voorz = (vz?.v || []).map(([n, x, y, k]) => ({ n, x, y, s: vz.soorten[k] })).filter(v => v.s !== 'bedrijventerrein');
@@ -2914,10 +2916,12 @@ function wijzig(w, i) {
       const dubbel = spel.lijnen.find(x => x !== l && !x.bijzonder && String(x.nr).trim().toLowerCase() === nr.toLowerCase());
       l.nr = nr; melding(dubbel ? `Let op: lijn ${nr} bestaat al (${dubbel.naam || dubbel.haltes[0].naam + ' – ' + dubbel.haltes.at(-1).naam}). Dat mag, maar reizigers kunnen ze verwarren.` : `Lijn heet nu ${nr}.`, 6000); break; }
     case 'perron': { const k = `${+i.dataset.r}:${i.dataset.h}`; l.perron = l.perron || {};
-      if (+i.value) l.perron[k] = +i.value; else delete l.perron[k]; if (!Object.keys(l.perron).length) delete l.perron;
+      if (i.value) l.perron[k] = i.value; else delete l.perron[k]; if (!Object.keys(l.perron).length) delete l.perron;
       const sp = sporenBij({ naam: i.dataset.st, x: +i.dataset.x, y: +i.dataset.y, p: +i.dataset.p }), x = sp.toe.get(perronSleutel(l, +i.dataset.r));
       if (x?.botst.length) melding(`Let op: op spoor ${x.spoor} staat dan ook ${x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', ')}. Kies een ander spoor of verschuif de tijden.`, 7000);
       break; }
+    case 'sporen-aantal': { const k = i.dataset.k, n = Math.max(0, Math.min(40, Math.round(+i.value || 0))); spel.sporenAantal = spel.sporenAantal || {};
+      if (n) spel.sporenAantal[k] = n; else delete spel.sporenAantal[k]; break; }
     case 'lijn-naam': l.naam = i.value.trim().slice(0, 80); break;
     case 'freq': { for (const p of i.dataset.p.split(',')) l.interval[p] = +i.value || 999;
       l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
@@ -4365,6 +4369,7 @@ function vulVanAI(l, a, alle) {
   l.haltes = a.haltes.map(h => ({ naam: h.naam, x: h.x, y: h.y }));
   l.route = { pts: a.route.pts, lengte: a.route.lengte };
   l.echt = { t: a.t, km: a.km, v: [a.vertrek[0], terug ? terug.vertrek[0] : a.vertrek[0].map(v => v + 3)] };
+  if (a.sp || terug?.sp) l.echt.sp = [a.sp || null, terug?.sp ? [...a.haltes].reverse().map(h => terug.sp[terug.haltes.findIndex(x => x.naam === h.naam)] || '') : null];
 }
 
 // ---------------------------------------------------------------- start
@@ -4693,22 +4698,31 @@ function echtVastzetten(l) {
 // Perronsporen bij een station: alle treinen (eigen en van anderen) in het ritme van 12 tot 14 uur; zie sporen.js
 const perronCache = new Map();
 const perronSleutel = (l, r) => `${l.ai ? l.sleutel : l.id}|${r}`;
+const stationSleutel = st => `${st.naam}@${Math.round(st.x / 100)}`;
+function echteSporenBij(st) { // dichtstbijzijnde station met echte perronsporen (binnen 400 m; zelfde naam gaat voor)
+  let b = null, bd = 400; const ci = Math.floor(st.x / 1000), cj = Math.floor(st.y / 1000);
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const e of D.echteSporen?.get(i + ',' + j) || []) { const d = Math.hypot(e.x - st.x, e.y - st.y) - (e.n === st.naam ? 300 : 0); if (d < bd) { bd = d; b = e; } }
+  return b;
+}
 function sporenBij(st) {
   const sl = `${st.naam}@${Math.round(st.x / 100)}|${AI.lijnen.length}|${spel.lijnen.length}|${spel.dag}`;
   if (perronCache.has(sl)) return perronCache.get(sl);
   const bij = h => Math.hypot(h.x - st.x, h.y - st.y) < 350 || h.naam === st.naam;
-  const P = perronAantal(st.p, (spel.perronVormen || []).filter(v => !v.weg && v.station === st.naam).length), groepen = new Map(), info = new Map();
+  const echt = echteSporenBij(st), eigenAantal = spel.sporenAantal?.[stationSleutel(st)] || null;
+  const indeling = spoorIndeling(echt?.c, eigenAantal, perronAantal(st.p, (spel.perronVormen || []).filter(v => !v.weg && v.station === st.naam).length));
+  const groepen = new Map(), info = new Map();
   for (const l of [...spel.lijnen.filter(l => l.actief !== false), ...AI.lijnen]) {
     if (l.modus !== 'trein' || !l.vertrek || !l.haltes?.some(bij)) continue;
     for (let r = 0; r < S.ritRichtingen(l); r++) {
       const volg = r ? [...l.haltes].reverse() : l.haltes, i = volg.findIndex(bij), v = l.vertrek[r] || [], n = volg.length; if (i < 0 || !v.length) continue;
       const x = S.ritTijden(l, r)[i]; let ritme = v.filter(t => t >= 720 && t < 840); if (!ritme.length) ritme = v.filter(t => t < v[0] + 120);
       const k = perronSleutel(l, r);
-      groepen.set(k, { vast: (!l.ai && +l.perron?.[`${r}:${volg[i].naam}`]) || null, eerste: ritme[0] + (x.aan ?? x.weg), tijden: ritme.map(t => bezetting(i ? t + x.aan : null, i < n - 1 ? t + x.weg : null)) });
+      const eigenSp = !l.ai && l.perron?.[`${r}:${volg[i].naam}`], echtSp = l.ai ? l.sp?.[i] : l.echt?.sp?.[r]?.[i];
+      groepen.set(k, { vast: eigenSp ? String(eigenSp) : null, voorkeur: echtSp || null, groep: l.ai ? `${l.vervoerder}:${l.lijnId}` : l.id, soort: !i ? 'begin' : i === n - 1 ? 'eind' : 'door', eerste: ritme[0] + (x.aan ?? x.weg), tijden: ritme.map(t => bezetting(i ? t + x.aan : null, i < n - 1 ? t + x.weg : null)) });
       info.set(k, { l, r, naam: volg[i].naam });
     }
   }
-  const uit = { P, toe: wijsToe(groepen, P), info };
+  const uit = { P: indeling.heel.length, indeling, echt: indeling.echt, eigenAantal, toe: wijsToe(groepen, indeling), info };
   perronCache.set(sl, uit); return uit;
 }
 // spoor van een trein bij een station: keuzelijst voor eigen lijnen (auto of een vast spoor), met ⚠ als er tegelijk een andere trein staat
@@ -4716,8 +4730,9 @@ function spoorKeuze(l, r, naam, st) {
   const sp = sporenBij(st), x = sp.toe.get(perronSleutel(l, r)); if (!x) return '';
   const botst = x.botst.length ? ` <span class="chip fout" title="staat tegelijk met ${esc(x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', '))} op dit spoor">⚠</span>` : '';
   if (l.ai) return `${x.spoor}${botst}`;
-  return `<select data-wijzig="perron" data-id="${l.id}" data-r="${r}" data-h="${esc(naam)}" data-st="${esc(st.naam)}" data-x="${st.x}" data-y="${st.y}" data-p="${st.p || 0}" title="perronspoor (${sp.P} sporen, geschat)">
-    <option value="" ${x.auto ? 'selected' : ''}>auto (${x.spoor})</option>${Array.from({ length: Math.max(sp.P, x.spoor) }, (_, j) => `<option value="${j + 1}" ${!x.auto && x.spoor === j + 1 ? 'selected' : ''}>${j + 1}</option>`).join('')}</select>${botst}`;
+  const opties = sp.indeling.alle.includes(x.spoor) ? sp.indeling.alle : [...sp.indeling.alle, x.spoor];
+  return `<select data-wijzig="perron" data-id="${l.id}" data-r="${r}" data-h="${esc(naam)}" data-st="${esc(st.naam)}" data-x="${st.x}" data-y="${st.y}" data-p="${st.p || 0}" title="perronspoor (${sp.P} sporen${sp.echt ? '' : ', geschat'})">
+    <option value="" ${x.auto ? 'selected' : ''}>${x.echt ? 'echt' : 'auto'} (${esc(x.spoor)})</option>${opties.map(c => `<option value="${esc(c)}" ${!x.auto && x.spoor === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${botst}`;
 }
 // Schema bovenaan het lijnscherm: één rit per richting met aankomst en vertrek per halte (H = het uur van vertrek).
 // Het ritme (de frequentie per periode) bepaalt hoe vaak het zich herhaalt.
@@ -4830,7 +4845,8 @@ function stationOverzicht(s) {
   const knop = (w, tekst, aan) => `<button class="knop klein ${aan ? 'hoofd' : ''}" data-actie="station-venster" data-w="${w}">${tekst}</button>`;
   const sp = rijen.some(x => x.l.modus === 'trein') ? sporenBij(s) : null;
   return `<div class="rij"><button class="knop hoofd" data-actie="station-verbouw">Verbouwen</button></div>
-    <h2>${esc(s.naam)}</h2><p class="klein">${s.eigen ? 'Jouw station' : 'Bestaand station'}${s.p ? ` · ongeveer ${s.p} sporen` : ''}${sp ? ` · ${sp.P} perronsporen (geschat)` : ''} · nu ${S.klok(nu)}</p>
+    <h2>${esc(s.naam)}</h2><p class="klein">${s.eigen ? 'Jouw station' : 'Bestaand station'}${s.p ? ` · ongeveer ${s.p} sporen` : ''}${sp ? ` · ${sp.P} perronsporen ${sp.eigenAantal ? '(zelf ingesteld)' : sp.echt ? `(uit de dienstregeling: ${esc(sp.indeling.heel.join(', '))}${sp.indeling.alle.length > sp.indeling.heel.length ? ', sommige in a- en b-deel' : ''})` : '(geschat)'}` : ''} · nu ${S.klok(nu)}</p>
+    ${sp ? `<label class="veld" style="max-width:22em">Aantal perronsporen (leeg = ${sp.echt ? 'uit de dienstregeling' : 'schatting'})<input type="number" min="1" max="40" value="${sp.eigenAantal || ''}" placeholder="${sp.P}" data-wijzig="sporen-aantal" data-k="${esc(stationSleutel(s))}" style="width:5em"></label>` : ''}
     <div class="rij">${knop(60, '1 uur', stationVenster === 60)}${knop(120, '2 uur', stationVenster === 120)}${knop(180, '3 uur', stationVenster === 180)}${knop('eigen', 'Alleen eigen lijnen', stationEigen)}</div>
     ${toon.length ? `<div style="overflow-x:auto"><table class="tabel klein"><tr><th class="getal">Aan</th><th class="getal">Vertrek</th><th>Spoor</th><th>Lijn</th><th>Vervoerder</th><th>Richting</th><th title="vertrekken van andere lijnen 2 tot 10 min na aankomst">Aansluiting</th><th class="getal">Wachtend</th></tr>
       ${toon.map((x, k) => `<tr><td class="getal">${x.aan != null ? S.klok(Math.floor(x.aan)) : ''}</td><td class="getal"><b>${x.weg != null ? S.klok(Math.floor(x.weg)) : ''}</b></td>

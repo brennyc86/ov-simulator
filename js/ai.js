@@ -38,7 +38,7 @@ export async function laadVervoerderLijnen(v, verschuivingen = {}) {
           sleutel, lijnId: l.id, vervoerder: v.id, vervoerderNaam: v.naam, nr: l.nr, naam: l.naam, kop: r.kop,
           modus: l.m === 'trein' ? 'trein' : l.m, kleur: l.kl ? '#' + l.kl : (MODI[l.m]?.kleur || '#777'),
           haltes, route: { pts, lengte: cum[cum.length - 1] }, cum, km: kmVan, t: r.t, duur: Math.max(60, r.t[r.t.length - 1]),
-          vertrek: [r.v.map(m => m + schuif), []], bbox: bboxVan(pts), ai: true,
+          vertrek: [r.v.map(m => m + schuif), []], bbox: bboxVan(pts), ai: true, sp: r.sp,
         });
       }
     }
