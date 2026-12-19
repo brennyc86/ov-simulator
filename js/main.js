@@ -35,6 +35,7 @@ import { muziekAan, muziekUit, muziekSpeelt, zetLiedje, LIEDJES } from './muziek
 import { Territorium, gebied as gebiedVlak, binnen as gebiedBinnen } from './territorium.js';
 import { vervoerdersIn, gebiedVan, stationsnaam, LIJNJAREN, LIJNJAREN_DEEL } from './historie.js';
 import { genereerVervoerder } from './genereer.js';
+import { perronAantal, wijsToe, bezetting } from './sporen.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -621,7 +622,7 @@ function stationZichtbaar(s, jaar) {
 
 // bewegende laag: voertuigen en bouwgereedschap
 const zichtLijnen = [];
-globalThis.__ovTest = { zichtLijnen, get bouwData() { return bouw; }, get territorium() { return territorium; }, wegBij: (...a) => wegBij(...a), halteOpWeg: (...a) => halteOpWeg(...a), get spel() { return spel; }, get net() { return net; }, get omlopen() { return omlopen; }, get plaatsen() { return D.plaatsen; }, get stations() { return D.stations; }, get halteGroepen() { return D.halteGroepen; }, kandidatenTest: m => kandidaten(m), routeVoor: (m, p) => routeVoor(m, p), aansluiten: (p, m) => aansluiten(p, m), get voorz() { return D.voorz; }, get ai() { return AI; }, get paneel() { return paneelData; }, open: (a, b) => openPaneel(a, b), get bouw() { return bouw; }, get tool() { return tool; }, get kaart() { return kaart; }, dagVoorbij: () => dagVoorbij(), bouwOpleveren: () => bouwOpleveren(), hud: () => hud() }; // voor tests/rook.mjs
+globalThis.__ovTest = { zichtLijnen, openPaneel: (...a) => openPaneel(...a), get bouwData() { return bouw; }, get territorium() { return territorium; }, wegBij: (...a) => wegBij(...a), halteOpWeg: (...a) => halteOpWeg(...a), get spel() { return spel; }, get net() { return net; }, get omlopen() { return omlopen; }, get plaatsen() { return D.plaatsen; }, get stations() { return D.stations; }, get halteGroepen() { return D.halteGroepen; }, kandidatenTest: m => kandidaten(m), routeVoor: (m, p) => routeVoor(m, p), aansluiten: (p, m) => aansluiten(p, m), get voorz() { return D.voorz; }, get ai() { return AI; }, get paneel() { return paneelData; }, open: (a, b) => openPaneel(a, b), get bouw() { return bouw; }, get tool() { return tool; }, get kaart() { return kaart; }, dagVoorbij: () => dagVoorbij(), bouwOpleveren: () => bouwOpleveren(), hud: () => hud() }; // voor tests/rook.mjs
 // ---------------------------------------------------------------- tunnels
 // per route (lijn of rijbaan) eenmalig: waar ligt hij ondergronds? [s0, s1, ...] = stukken in meters langs de route
 let tunnelBudget = 0, tunnelTot = 0;
@@ -2421,6 +2422,7 @@ function betaal(bedrag, wat) {
   spel.geld -= bedrag; spel.maand.overig += 0; return true;
 }
 function actie(a, d) {
+  perronCache.clear();
   actieUit(a, d);
   eigenNetBijwerken();
 }
@@ -2677,6 +2679,7 @@ function actieUit(a, d) {
     case 'lijn-laatste-weg': laatsteWeg(); if (paneelSoort === 'lijnTekenen') ververs(); break;
     case 'lijnen-modus': { if (lijnenFilter.has(d.w)) lijnenFilter.delete(d.w); else lijnenFilter.add(d.w); ververs(); break; }
     case 'geld-tab': openPaneel('geld', { tab: d.w }); break;
+    case 'station-venster': if (d.w === 'eigen') stationEigen = !stationEigen; else stationVenster = +d.w; ververs(); break;
     case 'station-verbouw': openPaneel('station', { ...paneelData, verbouw: true }); break;
     case 'station-overzicht': openPaneel('station', { ...paneelData, verbouw: false }); break;
     case 'terug-direct': { if (!l) break; // terug vertrekken zodra het voertuig heeft gekeerd (uitgaande van de heenrit)
@@ -2799,6 +2802,7 @@ function actieUit(a, d) {
 }
 function wijzig(w, i) {
   const l = i.dataset.id ? lijnVan(i.dataset.id) : null;
+  perronCache.clear();
   const tijd = v => { const [h, m] = v.split(':').map(Number); let t = h * 60 + m; if (t < 4 * 60) t += 1440; return t; };
   switch (w) {
     case 'spitsdubbel': l.spitsDubbel = i.checked; S.herbereken(l); break;
@@ -2909,6 +2913,11 @@ function wijzig(w, i) {
     case 'lijn-nr': { const nr = i.value.trim().slice(0, 12); if (!nr) { melding('Een lijn heeft een nummer nodig.'); break; }
       const dubbel = spel.lijnen.find(x => x !== l && !x.bijzonder && String(x.nr).trim().toLowerCase() === nr.toLowerCase());
       l.nr = nr; melding(dubbel ? `Let op: lijn ${nr} bestaat al (${dubbel.naam || dubbel.haltes[0].naam + ' – ' + dubbel.haltes.at(-1).naam}). Dat mag, maar reizigers kunnen ze verwarren.` : `Lijn heet nu ${nr}.`, 6000); break; }
+    case 'perron': { const k = `${+i.dataset.r}:${i.dataset.h}`; l.perron = l.perron || {};
+      if (+i.value) l.perron[k] = +i.value; else delete l.perron[k]; if (!Object.keys(l.perron).length) delete l.perron;
+      const sp = sporenBij({ naam: i.dataset.st, x: +i.dataset.x, y: +i.dataset.y, p: +i.dataset.p }), x = sp.toe.get(perronSleutel(l, +i.dataset.r));
+      if (x?.botst.length) melding(`Let op: op spoor ${x.spoor} staat dan ook ${x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', ')}. Kies een ander spoor of verschuif de tijden.`, 7000);
+      break; }
     case 'lijn-naam': l.naam = i.value.trim().slice(0, 80); break;
     case 'freq': { for (const p of i.dataset.p.split(',')) l.interval[p] = +i.value || 999;
       l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
@@ -4681,19 +4690,49 @@ function echtVastzetten(l) {
   if (a0 != null) S.zetEersteRit(l, 0, a0); if (a1 != null) S.zetEersteRit(l, 1, a1);
   l.eerste = Math.min(...alle); l.laatste = Math.max(...alle); delete l.eersteTerug;
 }
+// Perronsporen bij een station: alle treinen (eigen en van anderen) in het ritme van 12 tot 14 uur; zie sporen.js
+const perronCache = new Map();
+const perronSleutel = (l, r) => `${l.ai ? l.sleutel : l.id}|${r}`;
+function sporenBij(st) {
+  const sl = `${st.naam}@${Math.round(st.x / 100)}|${AI.lijnen.length}|${spel.lijnen.length}|${spel.dag}`;
+  if (perronCache.has(sl)) return perronCache.get(sl);
+  const bij = h => Math.hypot(h.x - st.x, h.y - st.y) < 350 || h.naam === st.naam;
+  const P = perronAantal(st.p, (spel.perronVormen || []).filter(v => !v.weg && v.station === st.naam).length), groepen = new Map(), info = new Map();
+  for (const l of [...spel.lijnen.filter(l => l.actief !== false), ...AI.lijnen]) {
+    if (l.modus !== 'trein' || !l.vertrek || !l.haltes?.some(bij)) continue;
+    for (let r = 0; r < S.ritRichtingen(l); r++) {
+      const volg = r ? [...l.haltes].reverse() : l.haltes, i = volg.findIndex(bij), v = l.vertrek[r] || [], n = volg.length; if (i < 0 || !v.length) continue;
+      const x = S.ritTijden(l, r)[i]; let ritme = v.filter(t => t >= 720 && t < 840); if (!ritme.length) ritme = v.filter(t => t < v[0] + 120);
+      const k = perronSleutel(l, r);
+      groepen.set(k, { vast: (!l.ai && +l.perron?.[`${r}:${volg[i].naam}`]) || null, eerste: ritme[0] + (x.aan ?? x.weg), tijden: ritme.map(t => bezetting(i ? t + x.aan : null, i < n - 1 ? t + x.weg : null)) });
+      info.set(k, { l, r, naam: volg[i].naam });
+    }
+  }
+  const uit = { P, toe: wijsToe(groepen, P), info };
+  perronCache.set(sl, uit); return uit;
+}
+// spoor van een trein bij een station: keuzelijst voor eigen lijnen (auto of een vast spoor), met ⚠ als er tegelijk een andere trein staat
+function spoorKeuze(l, r, naam, st) {
+  const sp = sporenBij(st), x = sp.toe.get(perronSleutel(l, r)); if (!x) return '';
+  const botst = x.botst.length ? ` <span class="chip fout" title="staat tegelijk met ${esc(x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', '))} op dit spoor">⚠</span>` : '';
+  if (l.ai) return `${x.spoor}${botst}`;
+  return `<select data-wijzig="perron" data-id="${l.id}" data-r="${r}" data-h="${esc(naam)}" data-st="${esc(st.naam)}" data-x="${st.x}" data-y="${st.y}" data-p="${st.p || 0}" title="perronspoor (${sp.P} sporen, geschat)">
+    <option value="" ${x.auto ? 'selected' : ''}>auto (${x.spoor})</option>${Array.from({ length: Math.max(sp.P, x.spoor) }, (_, j) => `<option value="${j + 1}" ${!x.auto && x.spoor === j + 1 ? 'selected' : ''}>${j + 1}</option>`).join('')}</select>${botst}`;
+}
 // Schema bovenaan het lijnscherm: één rit per richting met aankomst en vertrek per halte (H = het uur van vertrek).
 // Het ritme (de frequentie per periode) bepaalt hoe vaak het zich herhaalt.
 function schemaBlok(l) {
-  const n = l.haltes.length, hoog = l.dienst !== 'laag' && l.dienst !== 'eenmalig', dal = l.interval?.dal;
+  const n = l.haltes.length, hoog = l.dienst !== 'laag' && l.dienst !== 'eenmalig', dal = l.interval?.dal, trein = l.modus === 'trein';
   const spits = [l.interval?.ochtendspits, l.interval?.avondspits].find(f => f && f < 999 && f !== dal);
   const tabel = r => {
     const volg = r ? [...l.haltes].reverse() : l.haltes, tt = S.ritTijden(l, r), eerste = l.vertrek[r]?.[0] ?? S.cyclusAnker(l, r), b = ((eerste % 60) + 60) % 60;
     const veld = (soort, i, m) => `<input value="${hTijd(b + m)}" data-wijzig="schema-${soort}" data-id="${l.id}" data-r="${r}" data-i="${i}" title="H = het uur waarin de rit vertrekt; typ bv. H+1:08 of alleen de minuten" style="width:5.2em">`;
     const rij = (h, i) => { const x = tt[i], stop = i && i < n - 1 ? Math.round(x.weg - x.aan) : 0;
       const weg = i === n - 1 ? '' : !i ? (hoog ? `<input type="time" value="${S.klok(eerste + x.weg)}" data-wijzig="schema-eerste" data-id="${l.id}" data-r="${r}" title="eerste rit van de dag in dit ritme" style="width:6.2em"> <span class="klein">${hTijd(b + x.weg)}</span>` : hTijd(b + x.weg)) : veld('weg', i, x.weg);
-      return `<tr><td>${esc(h.naam)}${stop > 1 ? ` <span class="klein">${stop} min stop</span>` : ''}</td><td class="getal">${i ? veld('aan', i, x.aan) : ''}</td><td class="getal">${weg}</td>
+      const sv = trein ? perronVinder()(h.x, h.y) : null;
+      return `<tr><td>${esc(h.naam)}${stop > 1 ? ` <span class="klein">${stop} min stop</span>` : ''}</td><td class="getal">${i ? veld('aan', i, x.aan) : ''}</td><td class="getal">${weg}</td>${trein ? `<td>${sv ? spoorKeuze(l, r, h.naam, { naam: sv.st.n, x: sv.st.x, y: sv.st.y, p: sv.st.p }) : ''}</td>` : ''}
         ${!r && !l.bijzonder ? `<td><button class="knop klein" data-actie="halte-weg" data-id="${l.id}" data-i="${i}" title="halte uit de lijn halen (eerst als concept)">✕</button></td>` : ''}</tr>`; };
-    return `<tr><th>${r ? 'Terug' : 'Heen'}</th><th class="getal">aankomst</th><th class="getal">vertrek</th>${r ? '' : '<th></th>'}</tr>${volg.map(rij).join('')}`;
+    return `<tr><th>${r ? 'Terug' : 'Heen'}</th><th class="getal">aankomst</th><th class="getal">vertrek</th>${trein ? '<th title="perronspoor; auto = automatisch gekozen">spoor</th>' : ''}${r ? '' : '<th></th>'}</tr>${volg.map(rij).join('')}`;
   };
   const ritme = !hoog ? 'Losse ritten: dit schema geldt voor elke rit; de vertrektijden per rit stel je in bij Dienstregeling.'
     : dal > 0 && dal < 999 ? `Dit schema herhaalt zich ${freqNaam(dal)}${spits ? ` (in de spits ${freqNaam(spits)})` : ''} tot de laatste rit om ${S.klok(l.laatste)}.` : 'Overdag rijdt deze lijn niet; zie Dienstregeling.';
@@ -4759,39 +4798,46 @@ function wachtendBij(st, l) { // reizigers die nu bij dit station op lijn l wach
   }
   return som;
 }
-// Stationsoverzicht: de vertrekken van de komende anderhalf uur van alle lijnen die hier stoppen (eigen en van
-// anderen), met soort vervoer, vervoerder, richting en hoeveel mensen er op die rit wachten.
+// Stationsdienstregeling: aankomst, vertrek, spoor en richting van alle lijnen die hier stoppen (eigen en van anderen)
+// in het gekozen venster, met aansluitingen (vertrekken 2 tot 10 min na aankomst) en wie er nu wacht.
+let stationVenster = 60, stationEigen = false;
 function stationOverzicht(s) {
-  const nu = spel.tijd, bij = h => Math.hypot(h.x - s.x, h.y - s.y) < 350 || h.naam === s.naam;
+  const nu = spel.tijd, bij = h => Math.hypot(h.x - s.x, h.y - s.y) < 350 || h.naam === s.naam, eigen = l => !l.ai;
   const rijen = [];
-  for (const l of [...spel.lijnen.filter(l => l.actief !== false), ...AI.lijnen]) {
+  for (const l of [...spel.lijnen.filter(l => l.actief !== false), ...(stationEigen ? [] : AI.lijnen)]) {
     if (!l.vertrek || !l.haltes?.some(bij)) continue;
     for (let r = 0; r < S.ritRichtingen(l); r++) {
       const n = l.haltes.length, volg = r ? [...l.haltes].reverse() : l.haltes, i = volg.findIndex(bij);
-      if (i < 0 || i === n - 1) continue; // hier eindigt de rit
-      const t = l.tr?.[r] || l.t;
+      if (i < 0) continue;
+      const t = l.tr?.[r] || l.t, x = S.ritTijden(l, r)[i];
       let eerste = true; const vt = l.vertrek[r] || [];
       for (const [j, v] of vt.entries()) {
-        const pw = l._ritWacht?.get(`${r}:${v}`) || [], extra = pw.reduce((a, q) => a + (q.t <= t[i] + 1 ? q.w : 0), 0);
-        const dep = v + (t[i] + extra) / 60 + ((l.halteWacht?.[`${r}:${i}`] || l.dw?.[i] || 0));
-        if (dep >= nu - 0.5 && dep <= nu + 90) { rijen.push({ l, r, v, i, dep, naar: volg[n - 1].naam, eerste, vorige: j > 0 ? vt[j - 1] : null }); eerste = false; }
+        const pw = l._ritWacht?.get(`${r}:${v}`) || [], extra = pw.reduce((a, q) => a + (q.t <= t[i] + 1 ? q.w : 0), 0) / 60; // vaste wachttijd uit het spoorplan
+        const aan = i ? v + x.aan + extra : null, weg = i < n - 1 ? v + x.weg + extra : null, tijd = aan ?? weg;
+        if (tijd >= nu - 0.5 && tijd <= nu + stationVenster) { rijen.push({ l, r, v, i, aan, weg, dep: weg, naar: volg[n - 1].naam, van: volg[0].naam, halte: volg[i].naam, eerste: weg != null && eerste, vorige: j > 0 ? vt[j - 1] : null }); if (weg != null) eerste = false; }
       }
     }
   }
-  rijen.sort((a, b) => a.dep - b.dep);
-  const toon = rijen.slice(0, 16);
-  // alleen de eerstvolgende rit per lijn en richting heeft nu wachtenden; latere ritten: verwachting (grijs)
-  const wachtend = x => { const w = wachtNu(x.l, x.r, x.i, x.v, x.vorige); if (!w) return '—'; return x.eerste ? String(w.nu) : `<span class="klein" style="opacity:.55" title="verwacht aantal instappers; ze komen pas na de vorige rit naar het station">± ${w.totaal}</span>`; };
-  const eigen = l => !l.ai;
+  rijen.sort((a, b) => (a.aan ?? a.weg) - (b.aan ?? b.weg));
+  const toon = rijen.slice(0, 60);
+  // wachtenden: alleen de eerstvolgende rit per lijn en richting heeft nu wachtenden; latere ritten: verwachting (grijs)
+  const wachtend = (x, k) => { if (x.weg == null || k >= 20) return ''; const w = wachtNu(x.l, x.r, x.i, x.v, x.vorige); if (!w) return '—'; return x.eerste ? String(w.nu) : `<span class="klein" style="opacity:.55" title="verwacht aantal instappers; ze komen pas na de vorige rit naar het station">± ${w.totaal}</span>`; };
+  const nr = l => `<span class="lijnnr" style="background:${eigen(l) ? lijnKleur(l) : esc(l.kleur || '#777')}">${esc(l.nr || '')}</span>`;
+  const spoor = x => x.l.modus === 'trein' ? spoorKeuze(x.l, x.r, x.halte, s) : '';
+  // aansluitingen: andere lijnen die 2 tot 10 minuten na aankomst vertrekken
+  const aansluit = x => x.aan == null ? '' : rijen.filter(y => y.l !== x.l && y.weg != null && y.weg >= x.aan + 2 && y.weg <= x.aan + 10 && !(y.naar === x.van && y.l.nr === x.l.nr)).slice(0, 3)
+    .map(y => `<span title="${esc(y.naar)}${y.l.modus === 'trein' ? ', spoor ' + (sporenBij(s).toe.get(perronSleutel(y.l, y.r))?.spoor ?? '?') : ''}">${nr(y.l)}+${Math.round(y.weg - x.aan)}′</span>`).join(' ');
+  const knop = (w, tekst, aan) => `<button class="knop klein ${aan ? 'hoofd' : ''}" data-actie="station-venster" data-w="${w}">${tekst}</button>`;
+  const sp = rijen.some(x => x.l.modus === 'trein') ? sporenBij(s) : null;
   return `<div class="rij"><button class="knop hoofd" data-actie="station-verbouw">Verbouwen</button></div>
-    <h2>${esc(s.naam)}</h2><p class="klein">${s.eigen ? 'Jouw station' : 'Bestaand station'}${s.p ? ` · ongeveer ${s.p} sporen` : ''} · vertrekken de komende anderhalf uur (nu ${S.klok(nu)})</p>
-    ${toon.length ? `<table class="tabel"><tr><th>Tijd</th><th>Lijn</th><th>Soort</th><th>Vervoerder</th><th>Richting</th><th class="getal">Wachtend</th></tr>
-      ${toon.map(x => { const w = wachtend(x); return `<tr ${eigen(x.l) ? `data-actie="toon-lijn" data-id="${x.l.id}" style="cursor:pointer"` : ''}><td class="getal"><b>${S.klok(Math.floor(x.dep))}</b></td>
-        <td><span class="lijnnr" style="background:${eigen(x.l) ? spel.kleur : esc(x.l.kleur || '#777')}">${esc(x.l.nr || '')}</span></td><td>${esc(MODI[x.l.modus]?.naam || x.l.modus)}</td>
-        <td>${esc(eigen(x.l) ? spel.naam : x.l.vervoerderNaam || '')}</td><td>${esc(x.naar)}</td><td class="getal">${w}</td></tr>`; }).join('')}</table>
-      ${rijen.length > toon.length ? `<p class="klein">En nog ${rijen.length - toon.length} vertrekken later.</p>` : ''}` : '<p>De komende anderhalf uur vertrekt hier niets.</p>'}
-    <p class="klein">Wachtend = reizigers die nu op het perron staan. Iedereen neemt de eerstvolgende rit van zijn lijn; voor latere ritten staat in grijs hoeveel mensen er verwacht worden (die komen pas na de vorige rit).</p>
-    ${stationOverstappen(s, rijen)}`;
+    <h2>${esc(s.naam)}</h2><p class="klein">${s.eigen ? 'Jouw station' : 'Bestaand station'}${s.p ? ` · ongeveer ${s.p} sporen` : ''}${sp ? ` · ${sp.P} perronsporen (geschat)` : ''} · nu ${S.klok(nu)}</p>
+    <div class="rij">${knop(60, '1 uur', stationVenster === 60)}${knop(120, '2 uur', stationVenster === 120)}${knop(180, '3 uur', stationVenster === 180)}${knop('eigen', 'Alleen eigen lijnen', stationEigen)}</div>
+    ${toon.length ? `<div style="overflow-x:auto"><table class="tabel klein"><tr><th class="getal">Aan</th><th class="getal">Vertrek</th><th>Spoor</th><th>Lijn</th><th>Vervoerder</th><th>Richting</th><th title="vertrekken van andere lijnen 2 tot 10 min na aankomst">Aansluiting</th><th class="getal">Wachtend</th></tr>
+      ${toon.map((x, k) => `<tr><td class="getal">${x.aan != null ? S.klok(Math.floor(x.aan)) : ''}</td><td class="getal"><b>${x.weg != null ? S.klok(Math.floor(x.weg)) : ''}</b></td>
+        <td>${spoor(x)}</td><td ${eigen(x.l) ? `data-actie="toon-lijn" data-id="${x.l.id}" style="cursor:pointer" title="naar de lijn"` : ''}>${nr(x.l)}</td><td>${esc(eigen(x.l) ? spel.naam : x.l.vervoerderNaam || '')}</td><td>${x.weg == null ? `<span class="klein">uit ${esc(x.van)} (eindpunt)</span>` : esc(x.naar)}</td><td>${aansluit(x)}</td><td class="getal">${wachtend(x, k)}</td></tr>`).join('')}</table></div>
+      ${rijen.length > toon.length ? `<p class="klein">En nog ${rijen.length - toon.length} ritten in dit venster.</p>` : ''}` : `<p>Het komende ${stationVenster === 60 ? 'uur' : stationVenster / 60 + ' uur'} stopt hier niets.</p>`}
+    <p class="klein">Spoor: kies bij je eigen treinen een vast spoor (of auto); dat geldt voor elke rit en is hetzelfde als het spoor in het schema van de lijn. ⚠ = op dat spoor staat dan ook een andere trein. Wachtend = reizigers die nu op het perron staan; voor latere ritten staat in grijs hoeveel er verwacht worden.</p>
+    ${stationOverstappen(s, rijen.filter(x => x.weg != null))}`;
 }
 // overstappen op dit station: van elke aankomende eigen rit naar de eerstvolgende vertrekken van andere lijnen (ook van anderen)
 function stationOverstappen(s, vertrekken) {

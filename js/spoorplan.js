@@ -330,6 +330,6 @@ export function stationVinder(stations) {
   return (x, y) => {
     let b = null, bd = 300; const ci = Math.floor(x / 1000), cj = Math.floor(y / 1000);
     for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const st of g.get(i + ',' + j) || []) { const d = Math.hypot(st.x - x, st.y - y); if (d < bd) { bd = d; b = st; } }
-    return b ? { k: b.n + '@' + Math.round(b.x / 100), cap: Math.max(2, Math.min(20, Math.round((b.p || 2) * 0.6))) } : null;
+    return b ? { k: b.n + '@' + Math.round(b.x / 100), cap: Math.max(2, Math.min(20, Math.round((b.p || 2) * 0.6))), st: b } : null;
   };
 }

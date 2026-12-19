@@ -247,7 +247,7 @@ export const cyclusMinuut = (lijn, r) => ((cyclusAnker(lijn, r) % 60) + 60) % 60
 export function ritTijden(lijn, r) {
   const n = lijn.haltes.length, t = lijn.tr?.[r] || lijn.t, dw = lijn.halteWacht || {};
   const h = (lijn._halteTijd || 0) + (lijn.modus === 'bus' && lijn.chauffeurControle ? 5 : 0);
-  return Array.from({ length: n }, (_, i) => ({ aan: i ? (t[i] - (i < n - 1 ? h : 0)) / 60 : null, weg: i < n - 1 ? t[i] / 60 + (dw[`${r}:${i}`] || 0) : null, min: t[i] / 60 }));
+  return Array.from({ length: n }, (_, i) => ({ aan: i ? (t[i] - (i < n - 1 ? h : 0)) / 60 : null, weg: i < n - 1 ? t[i] / 60 + (dw[`${r}:${i}`] || lijn.dw?.[i] || 0) : null, min: t[i] / 60 }));
 }
 // eerste rit in het ritme zetten (minuten na middernacht). Heen: het anker mag tot 6 uur na middernacht liggen, zodat
 // ook elke 1,5 of 2 uur het juiste uur gekozen kan worden; de terugrichting blijft staan.
