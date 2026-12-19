@@ -242,6 +242,51 @@ export const cyclusAnker = (lijn, r) => {
   return r ? m0 + Math.round((lijn.interval?.dal || 30) / 2) + (lijn.offsetTerug || 0) : m0;
 };
 export const cyclusMinuut = (lijn, r) => ((cyclusAnker(lijn, r) % 60) + 60) % 60;
+// Handmatig uurpatroon per richting (lijn.patroon[r] = minuten over het uur, voor het dal). Opgeslagen los van
+// offset/offsetTerug, zodat verschuiven (hele lijn, afstemmen op het spoor, verzoeken) gewoon blijft werken.
+const mod60 = m => ((m % 60) + 60) % 60;
+const schuifVan = (lijn, r) => (lijn.offset || 0) + (r ? lijn.offsetTerug || 0 : 0);
+export const handPatroon = (lijn, r) => lijn.patroon?.[r]?.length ? [...new Set(lijn.patroon[r].map(m => mod60(m + schuifVan(lijn, r))))].sort((a, b) => a - b) : null;
+export function zetPatroon(lijn, r, minuten) {
+  lijn.patroon = lijn.patroon || [null, null];
+  lijn.patroon[r] = minuten?.length ? [...new Set(minuten.map(m => mod60(Math.round(m * 2) / 2 - schuifVan(lijn, r))))] : null;
+  if (!lijn.patroon[0] && !lijn.patroon[1]) delete lijn.patroon;
+}
+// het uurpatroon zoals het rijdt: handmatig, of de automatische ritten in het daluur (12-13 uur; anders het eerste uur met ritten)
+export function uurPatroon(lijn, r) {
+  const h = handPatroon(lijn, r); if (h) return h;
+  const v = lijn.vertrek?.[r] || [];
+  let uur = v.filter(x => x >= 720 && x < 780);
+  if (!uur.length && v.length) { const b = Math.floor(v[0] / 60) * 60; uur = v.filter(x => x >= b && x < b + 60); }
+  return [...new Set(uur.map(mod60))].sort((a, b) => a - b);
+}
+// minuten voor een periode met interval i, als het patroon geldt bij het dalinterval iDal: vaker = gaten opvullen
+// (om de i minuten, niet te dicht op de volgende), minder vaak = om de zoveel ritten uit het patroon
+export function patroonVoor(pat, iDal, i) {
+  if (!i || i >= 999 || !pat.length) return [];
+  if (i === iDal) return pat;
+  if (i >= 60) return [pat[0]];
+  if (i > iDal) { const stap = Math.max(1, Math.round(i / iDal)); return pat.filter((_, k) => k % stap === 0); }
+  const uit = [];
+  for (let k = 0; k < pat.length; k++) {
+    const a = pat[k], b = k + 1 < pat.length ? pat[k + 1] : pat[0] + 60;
+    for (let t = a; t === a || t <= b - i / 2 + 1e-9; t += i) uit.push(mod60(t));
+  }
+  return [...new Set(uit)].sort((a, b) => a - b);
+}
+const dalInterval = (lijn, pat) => { const d = lijn.interval?.dal; return d > 0 && d < 999 ? d : 60 / Math.max(1, pat.length); };
+function patroonRitten(lijn, pat, iv) {
+  const iDal = dalInterval(lijn, pat), kand = [];
+  for (const i of new Set([...Object.values(lijn.interval || {}), 60])) {
+    if (!i || i >= 999) continue;
+    if (i > 60) { for (let t = pat[0]; t <= lijn.laatste; t += i) kand.push([t, i]); continue; } // elke 1,5 of 2 uur
+    const min = patroonVoor(pat, iDal, i);
+    for (let u = Math.floor(lijn.eerste / 60); u * 60 <= lijn.laatste; u++) for (const m of min) kand.push([u * 60 + m, i]);
+  }
+  const uit = new Set();
+  for (const [t, i] of kand) if (t >= lijn.eerste && t <= lijn.laatste && iv(t).i === i) uit.add(Math.round(t * 2) / 2);
+  return [...uit].sort((a, b) => a - b);
+}
 export function vertrekken(lijn) {
   // beide richtingen; [richting][minuten]
   const uit = [[], []];
@@ -258,13 +303,15 @@ export function vertrekken(lijn) {
   }
   // hoogfrequent: vast patroon per uur. Elke periode heeft een interval; de ritten liggen op de klok
   // (minuut m over het uur + een veelvoud van het interval), zodat het patroon elk uur terugkomt.
+  const iv = tt => { const p = PERIODES.find(p => tt >= p.van && tt < p.tot) || PERIODES[4];
+    const id = weekendDienst && (p.id === 'ochtendspits' || p.id === 'avondspits') ? 'dal' : p.id;
+    return { i: lijn.interval[id] ?? lijn.interval.avond ?? 60, tot: p.tot }; };
   for (let r = 0; r < ritRichtingen(lijn); r++) {
+    const pat = handPatroon(lijn, r);
+    if (pat) { uit[r] = patroonRitten(lijn, pat, iv); continue; } // handmatig uurpatroon gaat voor het raster
     const m = cyclusAnker(lijn, r);
     let t = lijn.eerste;
     // eerste rit op of na 'eerste' die in het patroon past
-    const iv = tt => { const p = PERIODES.find(p => tt >= p.van && tt < p.tot) || PERIODES[4];
-      const id = weekendDienst && (p.id === 'ochtendspits' || p.id === 'avondspits') ? 'dal' : p.id;
-      return { i: lijn.interval[id] ?? lijn.interval.avond ?? 60, tot: p.tot }; };
     while (t <= lijn.laatste) {
       const { i, tot } = iv(t);
       if (!i || i >= 999) { t = tot; continue; } // geen ritten in deze periode

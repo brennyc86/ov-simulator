@@ -1941,6 +1941,8 @@ const PANELEN = {
     return `<h2><span class="lijnnr" style="background:${spel.kleur}">${esc(l.nr)}</span> ${esc(l.naam || '')}</h2>
       <p class="klein">${MODI[l.modus].naam} · ${l.lengteKm.toFixed(1).replace('.', ',')} km · rijtijd ${Math.round(l.duur / 60)} min · ${l.vertrek[0].length + l.vertrek[1].length} ritten per dag
       ${l.concessie ? ' · <span class="chip goed">concessie</span>' : ''} ${l.wacht ? `<span class="chip let">${l.wacht === 'stroom' ? 'rijdt niet: materieel past niet bij de bovenleiding' : 'wacht op ProRail'}</span>` : ''} ${!l.actief && !l.wacht ? '<span class="chip">gestopt</span>' : ''}</p>
+      <div class="raster2"><label class="veld">Lijnnummer<input value="${esc(l.nr)}" maxlength="12" data-wijzig="lijn-nr" data-id="${l.id}" style="width:6em"></label>
+        <label class="veld">Naam<input value="${esc(l.naam || '')}" maxlength="80" placeholder="${esc(l.haltes[0].naam + ' – ' + l.haltes.at(-1).naam)}" data-wijzig="lijn-naam" data-id="${l.id}"></label></div>
       ${spoorplanTekst(l)}
       ${l._concept ? conceptBlok(l) : `<ol class="haltelijst">${l.haltes.map((h, i) => `<li>${esc(h.naam)} <span class="klein">+${Math.round(l.t[i] / 60)}′</span>${l.bijzonder ? '' : ` <button class="knop klein" data-actie="halte-weg" data-id="${l.id}" data-i="${i}" title="halte uit de lijn halen (eerst als concept)">✕</button>`}</li>`).join('')}</ol>
       ${l.bijzonder ? '' : `<button class="knop klein" data-actie="halte-erbij" data-id="${l.id}">＋ Station/halte toevoegen</button>`}`}
@@ -2679,8 +2681,17 @@ function actieUit(a, d) {
     case 'station-overzicht': openPaneel('station', { ...paneelData, verbouw: false }); break;
     case 'terug-direct': { if (!l) break; // terug vertrekken zodra het voertuig heeft gekeerd (uitgaande van de heenrit)
       const voor = l.nodig, aankomst = S.cyclusAnker(l, 0) + Math.ceil((l.tr?.[0]?.at(-1) || 0) / 60) + (MODI[l.modus].keer || 5) + (TYPE[l.typeId]?.keerExtra || 0);
-      l.offsetTerug = (l.offsetTerug || 0) + aankomst - S.cyclusAnker(l, 1); l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l);
-      melding(`Lijn ${l.nr}: terug vertrekt nu om :${String(S.cyclusMinuut(l, 1)).padStart(2, '0')}, direct na aankomst. Benodigd: ${voor} → ${l.nodig} voertuig(en).`, 7000); ververs(); break; }
+      if (l.patroon) S.zetPatroon(l, 1, S.uurPatroon(l, 0).map(m => m + aankomst - S.cyclusAnker(l, 0))); // handmatig: elke heenrit zijn eigen terugrit
+      else l.offsetTerug = (l.offsetTerug || 0) + aankomst - S.cyclusAnker(l, 1);
+      l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l);
+      melding(`Lijn ${l.nr}: terug vertrekt nu om ${S.uurPatroon(l, 1).map(hTijd).join(', ')}, direct na aankomst. Benodigd: ${voor} → ${l.nodig} voertuig(en).`, 7000); ververs(); break; }
+    case 'patroon-erbij': case 'patroon-weg': case 'patroon-auto': { if (!l) break; const r = +d.r;
+      if (a === 'patroon-auto') S.zetPatroon(l, r, null);
+      else { const p = S.uurPatroon(l, r); patroonVastzetten(l);
+        if (a === 'patroon-weg') { if (p.length < 2) { melding('Er moet minstens één vertrek per uur overblijven. Wil je minder vaak rijden, kies dan een lagere frequentie.'); break; } p.splice(+d.k, 1); }
+        else { let best = 0, gat = -1; p.forEach((m, k) => { const g = (k + 1 < p.length ? p[k + 1] : p[0] + 60) - m; if (g > gat) { gat = g; best = m + g / 2; } }); p.push(Math.round(best % 60)); }
+        S.zetPatroon(l, r, p); }
+      patroonOpen.add(l.id); l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); ververs(); break; }
     case 'laag-dag': { const x = l?.ritten?.[+d.k]; if (!x) break; const dg = new Set(x.dagen || [0, 1, 2, 3, 4, 5, 6]); const i2 = +d.d; dg.has(i2) ? dg.delete(i2) : dg.add(i2);
       x.dagen = dg.size === 7 ? null : [...dg].sort(); l.aangepast = true; S.herbereken(l); ververs(); break; }
     case 'ns-kant': paneelData.kant = -(paneelData.kant || 1); ververs(); break;
@@ -2886,7 +2897,17 @@ function wijzig(w, i) {
     case 'nle-dag': paneelData.een.dag = +i.value; return;
     case 'nle-t': if (i.value) { const [h, m] = i.value.split(':').map(Number); paneelData.een.t = h * 60 + m; } return;
     case 'nle-terug': if (i.value) { const [h, m] = i.value.split(':').map(Number); paneelData.een.terug = h * 60 + m; } else paneelData.een.terug = null; return;
-    case 'freq': { for (const p of i.dataset.p.split(',')) l.interval[p] = +i.value || 999; l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
+    case 'patroon': { const r = +i.dataset.r, p = S.uurPatroon(l, r), m = Math.round((+i.value || 0) * 2) / 2;
+      if (m < 0 || m >= 60) { melding('Een vertrek ligt binnen het uur: H:00 tot en met H:59.'); break; }
+      patroonVastzetten(l); patroonOpen.add(l.id); p[+i.dataset.k] = m; S.zetPatroon(l, r, p); l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
+    case 'lijn-nr': { const nr = i.value.trim().slice(0, 12); if (!nr) { melding('Een lijn heeft een nummer nodig.'); break; }
+      const dubbel = spel.lijnen.find(x => x !== l && !x.bijzonder && String(x.nr).trim().toLowerCase() === nr.toLowerCase());
+      l.nr = nr; melding(dubbel ? `Let op: lijn ${nr} bestaat al (${dubbel.naam || dubbel.haltes[0].naam + ' – ' + dubbel.haltes.at(-1).naam}). Dat mag, maar reizigers kunnen ze verwarren.` : `Lijn heet nu ${nr}.`, 6000); break; }
+    case 'lijn-naam': l.naam = i.value.trim().slice(0, 80); break;
+    case 'freq': { const dalOud = l.interval.dal;
+      for (const p of i.dataset.p.split(',')) l.interval[p] = +i.value || 999;
+      if (l.patroon && l.interval.dal !== dalOud && dalOud > 0 && dalOud < 999) for (let r = 0; r < 2; r++) { const h = S.handPatroon(l, r); if (h) S.zetPatroon(l, r, S.patroonVoor(h, dalOud, l.interval.dal)); } // handmatig patroon meeschalen
+      l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
     case 'minuut': { const m = Math.max(0, Math.min(59, Math.round(+i.value || 0)));
       if (+i.dataset.r) l.offsetTerug = (l.offsetTerug || 0) + m - S.cyclusMinuut(l, 1); else { const terug = S.ritRichtingen(l) > 1 ? S.cyclusAnker(l, 1) : null; l.offset = m; if (terug != null) l.offsetTerug = (l.offsetTerug || 0) + terug - S.cyclusAnker(l, 1); }
       l.aangepast = true; S.herbereken(l); break; }
@@ -2925,7 +2946,8 @@ function wijzig(w, i) {
 }
 function padOpnieuwNodig(l) {
   if (l.modus !== 'trein' || l.eigenSpoor) return;
-  const gevraagd = Math.ceil(60 / (Math.min(...Object.values(l.interval).filter(x => x > 0)) || 60));
+  const perUur = Math.max(0, ...(l.vertrek || []).map(v => { const n = {}; for (const t of v) n[Math.floor(t / 60)] = (n[Math.floor(t / 60)] || 0) + 1; return Math.max(0, ...Object.values(n)); }));
+  const gevraagd = Math.max(perUur, Math.ceil(60 / (Math.min(...Object.values(l.interval).filter(x => x > 0)) || 60)));
   if (gevraagd > (l.paden || 0)) { l.paden = gevraagd; melding(`ProRail kent ${gevraagd} trein(en) per uur per richting toe. Je betaalt spoorhuur per treinkilometer.`); }
 }
 function padAanvragen(l) {
@@ -4637,6 +4659,36 @@ function init() {
 // over het uur waarop de cyclus begint (heen en terug). Laagfrequent: losse ritten met eigen tijd en eigen dagen.
 const DAG_KORT = ['ma', 'di', 'wo', 'do', 'vr', 'za', 'zo'];
 const freqNaam = f => !f || f >= 999 ? 'geen' : f >= 60 ? `elke ${f / 60 === Math.round(f / 60) ? f / 60 + ' uur' : String(f / 60).replace('.', ',') + ' uur'}` : `elke ${String(f).replace('.', ',')} min`;
+// tijd relatief aan het vertrekuur: H:18, H+1:08 (minuten na het begin van het uur waarin de rit vertrekt)
+const hTijd = m => { const u = Math.floor(m / 60 + 1e-9), mm = Math.floor(m - u * 60 + 1e-9); return `H${u ? '+' + u : ''}:${String(mm).padStart(2, '0')}`; };
+// echte dienstregeling: bij de eerste eigen aanpassing beide richtingen vastzetten zoals ze nu rijden
+// (ook frequentie per periode en eerste/laatste rit, anders springt de lijn naar de standaardfrequenties)
+function patroonVastzetten(l) {
+  if (!l.echt || l.aangepast) return;
+  const alle = (l.vertrek || []).flat(); if (!alle.length) return;
+  for (let r = 0; r < S.ritRichtingen(l); r++) if (!S.handPatroon(l, r)) S.zetPatroon(l, r, S.uurPatroon(l, r));
+  for (const p of S.PERIODES) { const per = Math.max(...(l.vertrek || []).map(v => v.filter(x => x >= p.van && x < p.tot).length)) / ((p.tot - p.van) / 60);
+    l.interval[p.id] = per < 0.3 ? 999 : S.FREQS.reduce((b, f) => Math.abs(60 / f - per) < Math.abs(60 / b - per) ? f : b); }
+  l.eerste = Math.min(...alle); l.laatste = Math.max(...alle);
+}
+// Uurpatroon per richting: vertrekminuten aanpassen, tijden bij de volgende haltes in H-notatie (voor aansluitingen)
+const patroonOpen = new Set(); // lijnen waarvan je het uurpatroon net aanpaste: blok blijft open na verversen
+function patroonBlok(l) {
+  const n = l.haltes.length, groot = (l.interval.dal || 0) > 60;
+  const tabel = r => {
+    const pat = S.uurPatroon(l, r), hand = !!S.handPatroon(l, r), t = l.tr?.[r] || l.t, volg = r ? [...l.haltes].reverse() : l.haltes;
+    if (!pat.length) return '';
+    const wacht = i => l.halteWacht?.[`${r}:${i}`] || 0;
+    const kop = pat.map((m, k) => `<th class="getal">H:<input type="number" min="0" max="59" step="${m % 1 ? 0.5 : 1}" value="${m}" data-wijzig="patroon" data-id="${l.id}" data-r="${r}" data-k="${k}" style="width:3.6em" title="vertrekminuut over het uur"><button class="knop klein" data-actie="patroon-weg" data-id="${l.id}" data-r="${r}" data-k="${k}" title="dit vertrek weghalen">✕</button></th>`).join('');
+    const rijen = volg.map((h, i) => `<tr><td>${esc(h.naam)}${i === n - 1 ? ' <span class="klein">(aan)</span>' : ''}</td>${pat.map(m => `<td class="getal">${hTijd(m + (i < n - 1 ? t[i] / 60 + wacht(i) : t[n - 1] / 60))}</td>`).join('')}</tr>`).join('');
+    return `<h4>${r ? 'Terug' : 'Heen'} vanaf ${esc(volg[0].naam)} <span class="chip ${hand ? 'let' : ''}">${hand ? 'handmatig' : 'automatisch'}</span></h4>
+      <div style="overflow-x:auto"><table class="tabel klein"><tr><th>Vertrek</th>${kop}</tr>${rijen}</table></div>
+      <div class="rij"><button class="knop klein" data-actie="patroon-erbij" data-id="${l.id}" data-r="${r}" title="extra vertrek in het grootste gat">＋ Vertrek erbij</button>${hand ? `<button class="knop klein" data-actie="patroon-auto" data-id="${l.id}" data-r="${r}" title="terug naar de berekende tijden (minuut over het uur en frequentie)">Automatisch</button>` : ''}</div>`;
+  };
+  return `<details class="kaartje" ${l.patroon || patroonOpen.has(l.id) ? 'open' : ''}><summary><b>Uurpatroon</b> (vertrektijden per uur, voor aansluitingen)</summary>
+    <p class="klein">H = het uur waarin de rit vertrekt, H+1 = een uur later. Het patroon geldt overdag en komt elk uur terug tussen de eerste en laatste rit. In de spits komen er ritten tussen (bij een hogere frequentie), vroeg en 's avonds vallen er ritten uit (bij een lagere frequentie)${groot ? '; bij elke 1,5 of 2 uur rijdt alleen het eerste vertrek, niet elk uur' : ''}. Pas je een tijd aan, dan gaat die voor de berekende tijden. Kruiswachttijden op enkelspoor komen er nog bij.</p>
+    ${tabel(0)}${S.ritRichtingen(l) > 1 ? tabel(1) : ''}</details>`;
+}
 function dienstBlok(l) {
   if (l.dienst === 'eenmalig') { const r = l.ritten || []; return `<p>Eenmalige rit op <b>${S.datumTekst(r[0]?.dag ?? spel.dag)}</b>: ${r.map(x => `${x.r ? 'terug' : 'heen'} ${S.klok(x.t)}`).join(', ')}. Daarna vervalt de lijn.</p>`; }
   const laag = l.dienst === 'laag', twee = S.ritRichtingen(l) > 1;
@@ -4650,11 +4702,12 @@ function dienstBlok(l) {
       <label class="veld">Overdag en 's avonds${anders}${sel(['vroeg', 'dal', 'avond'], iv.dal)}</label>
       <label class="veld">Nacht (na 0:30)${sel(['nacht'], iv.nacht)}</label></div>
       <details class="klein"><summary>Per periode apart instellen</summary><div class="raster2">${S.PERIODES.map(p => `<label class="veld">${p.naam}${sel([p.id], iv[p.id])}</label>`).join('')}</div></details>
-      <div class="raster2"><label class="veld">Heen: minuut over het uur<input type="number" min="0" max="59" value="${S.cyclusMinuut(l, 0)}" data-wijzig="minuut" data-id="${l.id}" data-r="0"></label>
-      ${twee ? `<label class="veld">Terug: minuut over het uur<input type="number" min="0" max="59" value="${S.cyclusMinuut(l, 1)}" data-wijzig="minuut" data-id="${l.id}" data-r="1"></label>` : ''}
+      <div class="raster2">${S.handPatroon(l, 0) ? '' : `<label class="veld">Heen: minuut over het uur<input type="number" min="0" max="59" value="${S.cyclusMinuut(l, 0)}" data-wijzig="minuut" data-id="${l.id}" data-r="0"></label>`}
+      ${twee && !S.handPatroon(l, 1) ? `<label class="veld">Terug: minuut over het uur<input type="number" min="0" max="59" value="${S.cyclusMinuut(l, 1)}" data-wijzig="minuut" data-id="${l.id}" data-r="1"></label>` : ''}
       <label class="veld">Eerste rit<input type="time" value="${S.klok(l.eerste)}" data-wijzig="eerste" data-id="${l.id}"></label>
       <label class="veld">Laatste rit<input type="time" value="${S.klok(l.laatste)}" data-wijzig="laatste" data-id="${l.id}"></label></div>
-      <p class="klein">Vertrek ${esc(l.haltes[0].naam)}: ${l.vertrek[0].filter(v => v >= 12 * 60 && v < 14 * 60).map(S.klok).join(', ') || '—'} (12–14 uur). Het patroon komt elk uur terug${[90, 120].some(f => Object.values(iv).includes(f)) ? ' (bij 90 en 120 min elke 3 of 2 uur)' : ''}.</p>`;
+      <p class="klein">Vertrek ${esc(l.haltes[0].naam)}: ${l.vertrek[0].filter(v => v >= 12 * 60 && v < 14 * 60).map(S.klok).join(', ') || '—'} (12–14 uur). Het patroon komt elk uur terug${[90, 120].some(f => Object.values(iv).includes(f)) ? ' (bij 90 en 120 min elke 3 of 2 uur)' : ''}.</p>
+      ${patroonBlok(l)}`;
   }
   // laagfrequent: aantal ritten per dag per richting, per rit de tijd en de dagen
   const rr = r => (l.ritten || []).map((x, k) => ({ ...x, k })).filter(x => x.r === r).sort((a, b) => a.t - b.t);

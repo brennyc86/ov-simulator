@@ -137,7 +137,21 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
 { const sp = globalThis.__ovTest.spel; const l = sp.lijnen.find(x => x.actief && x.modus === "trein" && x.haltes.length > 6) || sp.lijnen.find(x => x.actief); if (l) {
   document.querySelector('[data-paneel="lijnen"]').click(); document.querySelector(`[data-actie="toon-lijn"][data-id="${l.id}"]`)?.click(); await wacht(200);
   const t = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' ');
-  log('eigen lijnpaneel', l.naam, '|', t.slice(t.indexOf('Drukte en'), t.indexOf('Drukte en') + 260), '|', t.slice(t.indexOf('Deze maand'), t.indexOf('Deze maand') + 200)); } }
+  log('eigen lijnpaneel', l.naam, '|', t.slice(t.indexOf('Drukte en'), t.indexOf('Drukte en') + 260), '|', t.slice(t.indexOf('Deze maand'), t.indexOf('Deze maand') + 200));
+  // lijnnummer wijzigen en uurpatroon aanpassen (H-notatie), daarna weer automatisch
+  const wz = (sel, v) => { const i = document.querySelector(sel); if (!i) { fouten.push('niet gevonden: ' + sel); return; } i.value = v; i.dispatchEvent(new window.Event('change')); };
+  const nrOud = l.nr; wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, 'X' + nrOud); await wacht(50);
+  if (l.nr !== 'X' + nrOud) fouten.push(`lijnnummer niet gewijzigd: ${l.nr}`);
+  const ritOud = l.vertrek[0].length, patOud = (await import('../js/spel.js')).uurPatroon(l, 0);
+  wz(`[data-wijzig="patroon"][data-id="${l.id}"][data-r="0"][data-k="0"]`, '7'); await wacht(50);
+  document.querySelector(`[data-actie="patroon-erbij"][data-id="${l.id}"][data-r="0"]`)?.click(); await wacht(50);
+  const S1 = await import('../js/spel.js'), patNu = S1.uurPatroon(l, 0), heen12 = l.vertrek[0].filter(v => v >= 720 && v < 780).map(S1.klok);
+  const tp = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '), hp = tp.indexOf('Uurpatroon');
+  log('uurpatroon', patOud.join(','), '→', patNu.join(','), '| 12-13 uur:', heen12.join(' '), '| ritten heen', ritOud, '→', l.vertrek[0].length, '|', tp.slice(hp, hp + 40), '…', (tp.match(/H\+\d:\d\d/) || ['geen H+1'])[0]);
+  if (!patNu.includes(7) || patNu.length !== patOud.length + 1 || !heen12.some(x => x.endsWith(':07'))) fouten.push('uurpatroon niet toegepast');
+  document.querySelector(`[data-actie="patroon-auto"][data-id="${l.id}"][data-r="0"]`)?.click(); await wacht(50);
+  if (S1.handPatroon(l, 0)) fouten.push('automatisch zette het patroon niet terug');
+  log('na automatisch:', S1.uurPatroon(l, 0).join(','), '| nr', l.nr, '| fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
 // nieuwe lijn bouwen: trein Amersfoort Centraal -> Amsterdam Centraal, met 'overal stoppen'
 if (process.env.BOUW !== '0') { const G = await import('../js/geo.js'); const S0 = await import('../js/spel.js'); const sp = globalThis.__ovTest.spel;
   const st = n => globalThis.__ovTest.stations.find(s => s.n === n);
