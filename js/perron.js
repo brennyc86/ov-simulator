@@ -35,12 +35,12 @@ export class Perrons {
         }
     return false;
   }
-  // ligt (x,y) op een perron (of binnen 2 m van een perronlijn)?
-  op(x, y) {
+  // ligt (x,y) op een perron (of binnen r m van een perronlijn)?
+  op(x, y, r = 2.2) {
     for (const p of this.raster.get(Math.floor(x / 250) + ',' + Math.floor(y / 250)) || []) {
       const [x0, y0, x1, y1] = p.bbox;
       if (x < x0 - 3 || x > x1 + 3 || y < y0 - 3 || y > y1 + 3) continue;
-      if (p.vlak ? binnen(p.pts, x, y) : afstandLijn(p.pts, x, y) < 2.2) return true;
+      if (p.vlak ? binnen(p.pts, x, y) : afstandLijn(p.pts, x, y) < r) return true;
     }
     return false;
   }

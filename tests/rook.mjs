@@ -183,7 +183,7 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
       rijBanen(T.net, hl, sp.jaar, T.perronDoel(hl));
       const meet = (pts, doel) => { let bd = Infinity, door = 0, n = 0; for (let k = 2; k < pts.length; k += 2) { const ax = pts[k - 2], ay = pts[k - 1], L = Math.hypot(pts[k] - ax, pts[k + 1] - ay);
           if (Math.hypot(ax - hv.x, ay - hv.y) > 600) continue;
-          for (let f = 0; f < 1; f += Math.min(1, 2 / (L || 1))) { const x = ax + (pts[k] - ax) * f, y = ay + (pts[k + 1] - ay) * f; n++; if (T.perronOp(x, y)) door++; if (doel) bd = Math.min(bd, Math.hypot(x - doel.x, y - doel.y)); } }
+          for (let f = 0; f < 1; f += Math.min(1, 2 / (L || 1))) { const x = ax + (pts[k] - ax) * f, y = ay + (pts[k + 1] - ay) * f; n++; if (T.perronOp(x, y, 0.8)) door++; if (doel) bd = Math.min(bd, Math.hypot(x - doel.x, y - doel.y)); } }
         return { bd: Math.round(bd * 10) / 10, door, n }; };
       const mh = hl._banen && meet(hl._banen[0].route.pts, t5), mt = hl._banen && meet(hl._banen[1].route.pts, t1), v = T.lijnVorm(hl);
       const lengte = c => c.reduce((s2, [lo, la], k) => k ? s2 + Math.hypot((lo - c[k - 1][0]) * 68000, (la - c[k - 1][1]) * 111000) : 0, 0);

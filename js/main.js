@@ -185,25 +185,27 @@ const lijnGeo = pts => { const c = []; for (let k = 0; k < pts.length; k += 2) c
 // Lijn op de kaart: waar heen en terug naast elkaar rijden (gewoon dubbelspoor) één lijn; waar ze uit elkaar gaan
 // (andere perronsporen, wissels bij grote stations) twee lijnen, elk over het spoor van zijn richting.
 let banenTeken = null;
-const APART = 9; // m: verder uit elkaar dan dubbelspoor (~4,5 m)
+const APART = 9, APART_STATION = 3; // m: verder uit elkaar dan dubbelspoor (~4,5 m); rond een station met 3 of meer perronsporen telt elk spoor
 function lijnVorm(l) {
   const b = l._banen; if (!b || l.modus !== 'trein') return { type: 'LineString', coordinates: lijnGeo(l.route.pts) };
   if (l._vormVan === b) return l._vorm;
   const raster = pts => { const g = new Map(); for (let k = 2; k < pts.length; k += 2) { // elk stuk in alle cellen die het raakt
     for (let i = Math.floor(Math.min(pts[k - 2], pts[k]) / 50); i <= Math.floor(Math.max(pts[k - 2], pts[k]) / 50); i++) for (let j = Math.floor(Math.min(pts[k - 1], pts[k + 1]) / 50); j <= Math.floor(Math.max(pts[k - 1], pts[k + 1]) / 50); j++) {
       const c = i + ',' + j; if (!g.has(c)) g.set(c, []); g.get(c).push(k); } } return g; };
-  const afstand = (x, y, pts, g) => { let bd = Infinity; const ci = Math.floor(x / 50), cj = Math.floor(y / 50);
+  const dichtst = (x, y, pts, g) => { let b = null, bd = Infinity; const ci = Math.floor(x / 50), cj = Math.floor(y / 50);
     for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const k of g.get(i + ',' + j) || []) {
       const ax = pts[k - 2], ay = pts[k - 1], dx = pts[k] - ax, dy = pts[k + 1] - ay, l2 = dx * dx + dy * dy || 1e-9, f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
-      bd = Math.min(bd, Math.hypot(x - ax - dx * f, y - ay - dy * f)); }
-    return bd; };
-  const stukken = (pts, ander, samen) => { const g = raster(ander), uit = []; let cur = null, vorig = null;
-    for (let k = 0; k < pts.length; k += 2) { const apart = afstand(pts[k], pts[k + 1], ander, g) > APART, wil = samen ? !apart : apart;
-      if (wil) { if (!cur) { cur = vorig ? [vorig] : []; uit.push(cur); } cur.push(lonlat(pts[k], pts[k + 1])); } else if (cur) { cur.push(lonlat(pts[k], pts[k + 1])); cur = null; }
-      vorig = lonlat(pts[k], pts[k + 1]); }
-    return uit.filter(c => c.length > 1); };
-  const [h, t] = [b[0].route.pts, b[1].route.pts];
-  l._vormVan = b; l._vorm = { type: 'MultiLineString', coordinates: [...stukken(h, t, true), ...stukken(h, t, false), ...stukken(t, h, false)] };
+      const d = Math.hypot(x - ax - dx * f, y - ay - dy * f); if (d < bd) { bd = d; b = [ax + dx * f, ay + dy * f]; } }
+    return { d: bd, b }; };
+  const [h, t] = [b[0].route.pts, b[1].route.pts], g = raster(h), uit = [lijnGeo(h)]; // heen helemaal; terug alleen waar hij apart ligt
+  const groot = l.haltes.filter(h2 => new Set((echteSporenBij({ x: h2.x, y: h2.y, naam: h2.naam })?.c || []).map(basis)).size > 2);
+  let cur = null, vorig = null, rust = 0;
+  for (let k = 0; k < t.length; k += 2) { const q = dichtst(t[k], t[k + 1], h, g), punt = lonlat(t[k], t[k + 1]), l2 = k ? Math.hypot(t[k] - t[k - 2], t[k + 1] - t[k - 1]) : 0;
+    const grens = q.d > APART_STATION && groot.some(h2 => Math.abs(h2.x - t[k]) < 900 && Math.abs(h2.y - t[k + 1]) < 900) ? APART_STATION : APART;
+    if (q.d > grens) { if (!cur) { cur = vorig ? [vorig] : []; uit.push(cur); } cur.push(punt); rust = 0; }
+    else if (cur) { rust += l2; cur.push(punt); if (q.d < 1 || rust > 150) { if (q.b) cur.push(lonlat(...q.b)); cur = null; } } // aansluiten op de andere lijn
+    vorig = punt; }
+  l._vormVan = b; l._vorm = uit.length > 1 ? { type: 'MultiLineString', coordinates: uit.filter(c => c.length > 1) } : { type: 'LineString', coordinates: uit[0] };
   return l._vorm;
 }
 const NK = netKleuren();
@@ -661,7 +663,7 @@ function stationZichtbaar(s, jaar) {
 
 // bewegende laag: voertuigen en bouwgereedschap
 const zichtLijnen = [];
-globalThis.__ovTest = { zichtLijnen, openPaneel: (...a) => openPaneel(...a), perronDoel: l => perronDoel(l), spoorTak: (st, c) => spoorTak(st, c), lijnVorm: l => lijnVorm(l), perronOp: (x, y) => D.perrons.op(x, y), get bouwData() { return bouw; }, get territorium() { return territorium; }, wegBij: (...a) => wegBij(...a), halteOpWeg: (...a) => halteOpWeg(...a), get spel() { return spel; }, get net() { return net; }, get omlopen() { return omlopen; }, get plaatsen() { return D.plaatsen; }, get stations() { return D.stations; }, get halteGroepen() { return D.halteGroepen; }, kandidatenTest: m => kandidaten(m), routeVoor: (m, p) => routeVoor(m, p), aansluiten: (p, m) => aansluiten(p, m), get voorz() { return D.voorz; }, get ai() { return AI; }, get paneel() { return paneelData; }, open: (a, b) => openPaneel(a, b), get bouw() { return bouw; }, get tool() { return tool; }, get kaart() { return kaart; }, dagVoorbij: () => dagVoorbij(), bouwOpleveren: () => bouwOpleveren(), hud: () => hud() }; // voor tests/rook.mjs
+globalThis.__ovTest = { zichtLijnen, openPaneel: (...a) => openPaneel(...a), perronDoel: l => perronDoel(l), spoorTak: (st, c) => spoorTak(st, c), lijnVorm: l => lijnVorm(l), perronOp: (...a) => D.perrons.op(...a), get bouwData() { return bouw; }, get territorium() { return territorium; }, wegBij: (...a) => wegBij(...a), halteOpWeg: (...a) => halteOpWeg(...a), get spel() { return spel; }, get net() { return net; }, get omlopen() { return omlopen; }, get plaatsen() { return D.plaatsen; }, get stations() { return D.stations; }, get halteGroepen() { return D.halteGroepen; }, kandidatenTest: m => kandidaten(m), routeVoor: (m, p) => routeVoor(m, p), aansluiten: (p, m) => aansluiten(p, m), get voorz() { return D.voorz; }, get ai() { return AI; }, get paneel() { return paneelData; }, open: (a, b) => openPaneel(a, b), get bouw() { return bouw; }, get tool() { return tool; }, get kaart() { return kaart; }, dagVoorbij: () => dagVoorbij(), bouwOpleveren: () => bouwOpleveren(), hud: () => hud() }; // voor tests/rook.mjs
 // ---------------------------------------------------------------- tunnels
 // per route (lijn of rijbaan) eenmalig: waar ligt hij ondergronds? [s0, s1, ...] = stukken in meters langs de route
 let tunnelBudget = 0, tunnelTot = 0;
@@ -2956,6 +2958,8 @@ function wijzig(w, i) {
       if (i.value) l.perron[k] = i.value; else delete l.perron[k]; if (!Object.keys(l.perron).length) delete l.perron;
       const sp = sporenBij({ naam: i.dataset.st, x: +i.dataset.x, y: +i.dataset.y, p: +i.dataset.p }), x = sp.toe.get(perronSleutel(l, +i.dataset.r));
       banenOpnieuw(+i.dataset.x, +i.dataset.y);
+      if (i.value && l.modus === 'trein' && l.vertrek?.[1]?.length) { rijBanen(net, l, spel.jaar, perronDoel(l)); const r = +i.dataset.r, volg = r ? [...l.haltes].reverse() : l.haltes;
+        if (l._perronMis?.[r].some(m => volg[m].naam === i.dataset.h)) melding(`Vanuit deze richting liggen er geen wissels naar spoor ${i.value}. De trein rijdt op de kaart over het spoor waar hij wel kan komen.`, 8000); }
       if (x?.botst.length) melding(`Let op: op spoor ${x.spoor} staat dan ook ${x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', ')}. Kies een ander spoor of verschuif de tijden.`, 7000);
       break; }
     case 'sporen-aantal': { const k = i.dataset.k, n = Math.max(0, Math.min(40, Math.round(+i.value || 0))); spel.sporenAantal = spel.sporenAantal || {};
@@ -4332,7 +4336,7 @@ const pakPts = pts => { const v = vereenvoudig(pts, 6), u = []; let px = 0, py =
 const pakUit = d => { const u = []; let x = 0, y = 0; for (let i = 0; i < d.length; i += 2) { x += d[i]; y += d[i + 1]; u.push(x, y); } return u; };
 function opslagVorm() {
   const kopie = { ...spel, lijnen: spel.lijnen.map(l => {
-    const { cum, km, t, tr, vertrek, _vangst, _spoor, _altD, _typ, _banen, _banenVan, _tunnel, _tunnelVan, _trolley, _ontwerp, _sam, _eff, _halteTijd, _vorigeTr, trMin, _vraag, _vraagDag, _omloopN, _concept, bbox, nodig, duur, lengteKm, stat, bezetting, ...rest } = l;
+    const { cum, km, t, tr, vertrek, _vangst, _spoor, _altD, _typ, _banen, _banenVan, _vorm, _vormVan, _perronMis, _tunnel, _tunnelVan, _trolley, _ontwerp, _sam, _eff, _halteTijd, _vorigeTr, trMin, _vraag, _vraagDag, _omloopN, _concept, bbox, nodig, duur, lengteKm, stat, bezetting, ...rest } = l;
     for (const k of ['_lk', '_st', '_stVan', '_stopVan', '_ritWacht', '_kruis', '_blok', '_blokVan', '_blokJaar', '_blokVersie', '_vf']) delete rest[k]; // afgeleid, wordt opnieuw berekend
     if (l.bron && !l.aangepast) { delete rest.route; delete rest.echt; }
     else {

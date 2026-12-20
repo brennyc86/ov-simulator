@@ -266,7 +266,8 @@ export class Net {
   routeRichting(van, naar, modus, jaar, o = {}) {
     // alle sporen bij begin en eind meenemen: bij een station met meer sporen ligt het dichtste spoor
     // niet altijd aan de goede kant (Utrecht Overvecht: sporen van Hilversum en van Amersfoort naast elkaar).
-    // o.vanTak / o.naarTak: precies op dat spoor beginnen of eindigen (bv. een gekozen perronspoor)
+    // o.vanTak / o.naarTak: precies op dat spoor beginnen of eindigen (bv. een gekozen perronspoor);
+    // o.straal: alleen zoeken binnen zoveel meter van het begin (anders doorzoekt een onbereikbaar spoor het hele land)
     let As = this.takkenBij(van[0], van[1], modus, jaar), Bs = this.takkenBij(naar[0], naar[1], modus, jaar);
     if (o.vanTak) As = As.filter(c => c.t === o.vanTak); if (o.naarTak) Bs = Bs.filter(c => c.t === o.naarTak);
     if (!As.length || !Bs.length) return null;
@@ -296,7 +297,7 @@ export class Net {
           const tot = g + B.d * STRAF + (k === t2.a ? B.s : t2.lengte - B.s) * f(t2);
           if (tot < beste) { beste = tot; eind = { s, k, B }; }
         }
-        if (!this.rijdbaar(t2, modus, jaar)) continue;
+        if (!this.rijdbaar(t2, modus, jaar) || (o.straal && (t2.bbox[0] > van[0] + o.straal || t2.bbox[2] < van[0] - o.straal || t2.bbox[1] > van[1] + o.straal || t2.bbox[3] < van[1] - o.straal))) continue;
         zet(t2, k2, g + this.kosten(t2), s);
       }
     }

@@ -162,21 +162,36 @@ function baanVan(pts, haltes) {
 }
 // Het stuk rond een halte omleiden over het spoornet naar het gekozen perronspoor: van ~700 m ervoor over de
 // wissels naar dat spoor en daarna weer terug naar het spoor van de route (met rijrichting, dus niet door een perron).
-// doel(i) geeft { t: tak, x, y } (stopplek op dat spoor) of null.
-function viaPerron(net, p, n, doel, modus, jaar) {
-  const AF = 700;
+// Liggen de wissels verder weg, dan een ruimer stuk. doel(i) geeft { t: tak, x, y } (stopplek op dat spoor) of null.
+function afstandTot(p, x, y) { // kleinste afstand van (x,y) tot de lijn p
+  let d = Infinity;
+  for (let k = 2; k < p.length; k += 2) { const ax = p[k - 2], ay = p[k - 1], dx = p[k] - ax, dy = p[k + 1] - ay, f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1e-9))); d = Math.min(d, Math.hypot(x - ax - dx * f, y - ay - dy * f)); }
+  return d;
+}
+function viaPerron(net, p, n, doel, modus, jaar, mis) {
   for (let i = 0; i < n; i++) {
-    const d = doel(i); if (!d) continue;
+    let d = doel(i); if (!d) continue;
     const cum = [0]; for (let k = 2; k < p.length; k += 2) cum.push(cum[cum.length - 1] + Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]));
     let j = 0, bd = Infinity; for (let k = 0; k < cum.length; k++) { const e = Math.hypot(p[k * 2] - d.x, p[k * 2 + 1] - d.y); if (e < bd) { bd = e; j = k; } }
-    if (bd > 400 || bd < 2.5) continue; // geen halte op deze route, of al op dat spoor
-    let a = j, b = j; while (a > 0 && cum[j] - cum[a] < AF) a--; while (b < cum.length - 1 && cum[b] - cum[j] < AF) b++;
-    const A = [p[a * 2], p[a * 2 + 1]], B = [p[b * 2], p[b * 2 + 1]], D = [d.x, d.y];
-    const tA = net.dichtsteTak(A[0], A[1], modus, jaar, 30)?.t, tB = net.dichtsteTak(B[0], B[1], modus, jaar, 30)?.t;
-    const r1 = a < j ? net.routeRichting(A, D, modus, jaar, { vanTak: tA, naarTak: d.t }) : { pts: D, lengte: 0 };
-    const r2 = b > j ? net.routeRichting(D, B, modus, jaar, { vanTak: d.t, naarTak: tB }) : { pts: D, lengte: 0 };
-    if (!r1 || !r2 || r1.lengte > (cum[j] - cum[a]) * 1.6 + 150 || r2.lengte > (cum[b] - cum[j]) * 1.6 + 150) continue; // omweg of geen verbinding
-    p = [...p.slice(0, a * 2), ...r1.pts, ...r2.pts.slice(2), ...p.slice(b * 2 + 2)];
+    if (bd > 400) continue; // geen halte op deze route
+    const langs = t => { for (let k = 0; k < cum.length; k++) if (Math.abs(cum[k] - cum[j]) < 120 && afstandTot(t.pts, p[k * 2], p[k * 2 + 1]) > 1.5) return false; return true; };
+    // kant: -1 = aankomst, 1 = vertrek; geeft { k: punt van de route, pts } of null (omweg of geen verbinding)
+    const been = kant => { const D = [d.x, d.y]; if (j === (kant < 0 ? 0 : cum.length - 1)) return { k: j, pts: D };
+      for (const af of [700, 1300, 2200]) {
+        let k = j; while (k > 0 && k < cum.length - 1 && Math.abs(cum[j] - cum[k]) < af) k += kant;
+        const Q = [p[k * 2], p[k * 2 + 1]], L = Math.abs(cum[j] - cum[k]), t = net.dichtsteTak(Q[0], Q[1], modus, jaar, 30)?.t, straal = L * 1.3 + 200;
+        const r = t && (kant < 0 ? net.routeRichting(Q, D, modus, jaar, { vanTak: t, naarTak: d.t, straal }) : net.routeRichting(D, Q, modus, jaar, { vanTak: d.t, naarTak: t, straal }));
+        if (r && r.lengte < L * 1.3 + 150) return { k, pts: r.pts };
+        if (k === 0 || k === cum.length - 1) break;
+      }
+      return null; };
+    let a = null, b = null;
+    if (langs(d.t)) continue; // rijdt al langs dat perron
+    a = been(-1); b = a && been(1);
+    if (!b) { mis.push(i); // geen wissels naar dat spoor vanuit deze richting: dan netjes over het spoor waar hij al rijdt
+      const q = net.dichtsteTak(p[j * 2], p[j * 2 + 1], modus, jaar, 30); if (!q || langs(q.t)) continue;
+      d = q; a = been(-1); b = a && been(1); if (!b) continue; }
+    p = [...p.slice(0, a.k * 2), ...a.pts, ...b.pts.slice(2), ...p.slice(b.k * 2 + 2)];
   }
   return p;
 }
@@ -188,6 +203,7 @@ export function rijBanen(net, lijn, jaar, doel = null) {
   for (let i = p.length - 2; i >= 0; i -= 2) omgekeerd.push(p[i], p[i + 1]);
   let heen = opSpoor(net, p, lijn.modus, jaar), terug = opSpoor(net, omgekeerd, lijn.modus, jaar);
   if (!heen || !terug) return;
-  if (doel) { const n = lijn.haltes.length; heen = viaPerron(net, heen, n, i => doel(0, i), lijn.modus, jaar); terug = viaPerron(net, terug, n, i => doel(1, i), lijn.modus, jaar); }
+  lijn._perronMis = [[], []]; // per richting de haltes waar het gekozen perronspoor niet te bereiken is
+  if (doel) { const n = lijn.haltes.length; heen = viaPerron(net, heen, n, i => doel(0, i), lijn.modus, jaar, lijn._perronMis[0]); terug = viaPerron(net, terug, n, i => doel(1, i), lijn.modus, jaar, lijn._perronMis[1]); }
   lijn._banen = [baanVan(heen, lijn.haltes), baanVan(terug, [...lijn.haltes].reverse())];
 }
