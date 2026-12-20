@@ -191,8 +191,8 @@ if (process.env.BOUW !== '0') { const G = await import('../js/geo.js'); const S0
       log('tweedehands in nieuwe lijn:', document.querySelector('.mixblok .kaartje')?.textContent.replace(/\s+/g, ' ').slice(0, 120));
       document.querySelector('[data-actie="mix-bouwer"][data-doel="nl"]')?.click(); await wacht(50);
       log('interieur vanuit nieuwe lijn:', document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' ').slice(0, 160));
-      const e0 = document.querySelector('[data-wijzig="bw-type"][data-i="0"]'); e0.value = [...e0.options].find(o => /SNG|FLIRT|ICNG/.test(o.textContent))?.value || e0.options[1].value; e0.dispatchEvent(new window.Event('change')); await wacht(40);
-      document.getElementById('bw-aantal').value = 3; document.querySelector('[data-actie="bw-koop"]')?.click(); await wacht(80);
+      const e0 = document.querySelector('[data-wijzig="bw-type"][data-i="0"]'); e0.value = [...e0.options].find(o => /SNG|FLIRT|ICNG/.test(o.textContent))?.value || e0.options[1]?.value || e0.options[0]?.value || ''; e0.dispatchEvent(new window.Event('change')); await wacht(40);
+      if (document.getElementById('bw-aantal')) document.getElementById('bw-aantal').value = 3; document.querySelector('[data-actie="bw-koop"]')?.click(); await wacht(80);
       const sel = { value: (paneelMix => paneelMix)(document.querySelector('.mixtabel')?.textContent.replace(/\s+/g, ' ').slice(0, 120)) }; log('terug bij lijn: mix', sel?.value, '| nr', document.getElementById('nl-nr')?.value, '|', document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' ').match(/Rijtijd.{0,140}/)?.[0]);
       document.querySelector('[data-actie="lijn-annuleer"]')?.click(); await wacht(30); }
     // richtingen: eenrichting Amersfoort -> Amsterdam met terugweg via Utrecht, en een rondlijn

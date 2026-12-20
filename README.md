@@ -26,5 +26,6 @@ git archive origin/data | tar -x -C data      # data van de data-tak (data/ staa
 cd tests && npm install && cd ..
 node tests/schema.mjs nieuw                   # schema tegen de echte aankomst- en vertrektijden (of: gtfs:concern:NS)
 node tests/bus.mjs                            # bussen: afwijking onderweg en tijdhaltes (zonder data)
+node tests/naarden.mjs 2015                   # Naarden-Bussum: 3 perronsporen tot 2022, daarna 2
 node tests/rook.mjs 2026 gtfs:IFF:NS          # of: node tests/rook.mjs 1925
 ```

@@ -10,7 +10,7 @@ import { prestaties, vermogen, massa, doorloop } from './techniek.js';
 import { schets, aandrijving } from './schets.js';
 import { tonTerug, vrachtTypeIdMix, vergoedingRetour, vrachtRijtijd, vensterVan, PLEKKEN, vrachtNiveau, VENSTER, FREQ, nodigKw, refLocs, vergoeding, bedenkAanvraag, vrachtTypeId, locsNodig, isVrachtLoc } from './vracht.js';
 import { marktStart, STAAT, marktPrijs, marktBijwerken, koopVanMarkt, renovatieKosten, renovatieDagen, inzetbaar, buitenDienst, wachtOpRevisie, startRevisie, renovatiesAfronden } from './markt.js';
-import { perronVanaf } from './correcties.js';
+import { perronVanaf, correctiesVoor } from './correcties.js';
 import { SYSTEMEN, spanningVan, systemenVoorSoort, spanningenVan, kanOp, stroomCheck, baanvak, ombouwKostenStroom, landVerdeling, wisselsPerRit, WISSEL_MIN, wisselTakken, bovenleidingKlasse, BOVENLEIDING_NAAM } from './stroom.js';
 import { LANDEN } from './schets.js';
 import { Perrons, ontwerpPerron, ontwerpVerdubbeling, ontwerpStation, doorsnedeTekst, binnen, perronLangs } from './perron.js';
@@ -122,6 +122,9 @@ async function laadData() {
   D.spoorNr = new Map(); // spoornummers uit OSM: perronranden (soort 0) en sporen (soort 1) met een nummer, raster van 1 km
   for (const [soort, ref, x0, y0, ...d] of snr?.s || []) { const pts = [x0, y0]; let x = x0, y = y0; for (let k = 0; k < d.length; k += 2) { x += d[k]; y += d[k + 1]; pts.push(x, y); }
     const k = Math.floor(x0 / 1000) + ',' + Math.floor(y0 / 1000); if (!D.spoorNr.has(k)) D.spoorNr.set(k, []); D.spoorNr.get(k).push({ soort, ref: String(ref), pts }); }
+  const nulpunt = c => (st?.stations || []).find(s => s.n === c.station && s.s === 'trein');
+  for (const c of correctiesVoor('nummer')) { const o = nulpunt(c); if (!o) continue; const pts = c.pts.map((v, i) => v + (i % 2 ? o.y : o.x)), k = Math.floor(pts[0] / 1000) + ',' + Math.floor(pts[1] / 1000); // spoornummers die in OSM ontbreken
+    if (!D.spoorNr.has(k)) D.spoorNr.set(k, []); D.spoorNr.get(k).push({ soort: 1, ref: c.ref, pts }); }
   D.echteSporen = new Map(); // echte perronsporen per treinstation (GTFS), op een raster van 1 km
   for (const [n, x, y, c] of sj?.s || []) { const k = Math.floor(x / 1000) + ',' + Math.floor(y / 1000); if (!D.echteSporen.has(k)) D.echteSporen.set(k, []); D.echteSporen.get(k).push({ n, x, y, c: metOsmPerrons(x, y, c) }); }
   D.grenzen = gz; // land, provincie, regio en gemeente (voor het territorium en het kiezen van een lege regio)
@@ -137,6 +140,7 @@ async function laadData() {
   D.polders = (po?.p || []).map(p => ({ ...p, ringen: p.r.map(ontpak) }));
   D.historisch = hs || { l: [], s: [], n: [] };
   D.perrons = new Perrons(pr);
+  for (const c of correctiesVoor('perronvlak')) { const o = nulpunt(c); if (o) D.perrons.voeg({ vlak: true, pts: c.pts.map((v, i) => v + (i % 2 ? o.y : o.x)) }); }
   for (const v of (spel?.perronVormen || []).filter(v => !v.weg)) D.perrons.voeg({ vlak: true, pts: v.pts, eigen: true });
   D.vliegvelden = (vl?.vliegvelden || []).filter(v => (v.g || 'NL') === 'NL').map(v => ({ ...v, b: Math.max(v.b || 0, landSinds(v.x, v.y)), landing: LANDING[v.s] ?? 60 }));
   laad.zet(0.88, 'Spoornet opbouwen'); await new Promise(r => setTimeout(r, 0));
@@ -785,6 +789,14 @@ function startDelen(land, grens, bbox = null) {
   return [...uit];
 }
 let deelRij = Promise.resolve();
+// verdwenen sporen uit correcties.js (bv. spoor 3 in Naarden-Bussum): aansluiten zodra het spoor eromheen geladen is
+function verdwenenSpoor() {
+  for (const c of correctiesVoor('spoor')) {
+    if (c._net === net) continue; const o = D.stations?.find(s => s.n === c.station && s.s === 'trein'); if (!o || !net.dichtsteTak(o.x, o.y, 'trein', c.tot - 1, 100)) continue;
+    c._net = net; const n0 = net.eigen.length; net.voegEigenSpoorToe(c.punten.map(([x, y]) => [x + o.x, y + o.y]), 'prorail', 1, c.tot - 1);
+    for (const t of net.eigen.slice(n0)) Object.assign(t, { start: 0, eind: c.tot, vmax: Math.min(t.vmax, c.v), wissels: [] });
+  }
+}
 async function laadDelen(codes, { groot = false, reden = '' } = {}) {
   if (!D.spoorIndex || !net) return;
   const vorige = deelRij; let klaar; deelRij = new Promise(r => { klaar = r; }); await vorige; // één laadbeurt tegelijk
@@ -810,7 +822,7 @@ async function laadDelen(codes, { groot = false, reden = '' } = {}) {
       await new Promise(r => setTimeout(r, 0));
     }
     zet(1, 'Openingsjaren en stations bijwerken'); await new Promise(r => setTimeout(r, 0));
-    takkenBijwerken(nieuw);
+    takkenBijwerken(nieuw); verdwenenSpoor();
     const vakken = nog.map(c => deelInfo(c).b);
     stationsJaren(D.stations.filter(st => vakken.some(b => st.x >= b[0] - 500 && st.x <= b[2] + 500 && st.y >= b[1] - 500 && st.y <= b[3] + 500)));
     D.gemaakt = null; wisselCache = null; if (spel) spel.delen = [...net.delen];
@@ -4786,7 +4798,8 @@ function sporenBij(st) {
   if (perronCache.has(sl)) return perronCache.get(sl);
   const bij = h => Math.hypot(h.x - st.x, h.y - st.y) < 350 || h.naam === st.naam;
   const echt = echteSporenBij(st), eigenAantal = spel.sporenAantal?.[stationSleutel(st)] || null;
-  const indeling = spoorIndeling(echt?.c, eigenAantal, perronAantal(st.p, (spel.perronVormen || []).filter(v => !v.weg && v.station === st.naam).length));
+  const oud = echt ? correctiesVoor('nummer', st.naam).filter(c => spel.jaar < (c.tot || 9999) && !echt.c.includes(c.ref)).map(c => c.ref) : []; // sporen die er toen nog waren
+  const indeling = spoorIndeling(echt && [...echt.c, ...oud], eigenAantal, perronAantal(st.p, (spel.perronVormen || []).filter(v => !v.weg && v.station === st.naam).length));
   const groepen = new Map(), info = new Map();
   for (const l of [...spel.lijnen.filter(l => l.actief !== false), ...AI.lijnen]) {
     if (l.modus !== 'trein' || !l.vertrek || !l.haltes?.some(bij)) continue;
