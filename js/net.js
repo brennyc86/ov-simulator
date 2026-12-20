@@ -263,10 +263,12 @@ export class Net {
     return R;
   }
   // Dijkstra over toestanden 'tak t, aangekomen bij knoop k', zodat bij elke overgang de hoek telt
-  routeRichting(van, naar, modus, jaar) {
+  routeRichting(van, naar, modus, jaar, o = {}) {
     // alle sporen bij begin en eind meenemen: bij een station met meer sporen ligt het dichtste spoor
-    // niet altijd aan de goede kant (Utrecht Overvecht: sporen van Hilversum en van Amersfoort naast elkaar)
-    const As = this.takkenBij(van[0], van[1], modus, jaar), Bs = this.takkenBij(naar[0], naar[1], modus, jaar);
+    // niet altijd aan de goede kant (Utrecht Overvecht: sporen van Hilversum en van Amersfoort naast elkaar).
+    // o.vanTak / o.naarTak: precies op dat spoor beginnen of eindigen (bv. een gekozen perronspoor)
+    let As = this.takkenBij(van[0], van[1], modus, jaar), Bs = this.takkenBij(naar[0], naar[1], modus, jaar);
+    if (o.vanTak) As = As.filter(c => c.t === o.vanTak); if (o.naarTak) Bs = Bs.filter(c => c.t === o.naarTak);
     if (!As.length || !Bs.length) return null;
     const STRAF = 0.4; // s reistijd per meter afstand tot het spoor: liever het dichtste spoor als het verder niet uitmaakt
     const f = t => this.kosten(t) / (t.lengte || 1);

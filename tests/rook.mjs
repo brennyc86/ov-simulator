@@ -172,6 +172,24 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
         const t3 = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '); log('Hilversum zelf 6:', (t3.match(/\d+ perronsporen \([^)]*\)/) || ['?'])[0]); if (!/6 perronsporen \(zelf/.test(t3)) fouten.push('eigen aantal sporen werkt niet');
         const inv2 = document.querySelector('#paneel-inhoud [data-wijzig="sporen-aantal"]'); inv2.value = ''; inv2.dispatchEvent(new window.Event('change')); await wacht(50); } } }
   log('sporen klaar | fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
+  // rijden naar het gekozen perronspoor (Hilversum heen spoor 5, terug spoor 1): over de wissels, niet door een perron;
+  // de lijn op de kaart splitst alleen waar heen en terug echt uit elkaar gaan
+  { const T = globalThis.__ovTest, hv = T.stations.find(x => x.n === 'Hilversum' && x.s === 'trein'), { rijBanen } = await import('../js/spoorvolg.js');
+    const hl = hv && sp.lijnen.find(x => x.modus === 'trein' && x.actief && x.vertrek?.[1]?.length && x.haltes.some((h, k) => k > 0 && k < x.haltes.length - 1 && Math.hypot(h.x - hv.x, h.y - hv.y) < 300));
+    if (!hl) log('geen eigen treinlijn door Hilversum');
+    else { const hi = hl.haltes.findIndex(h => Math.hypot(h.x - hv.x, h.y - hv.y) < 300), hn = hl.haltes[hi].naam, st = { naam: hv.n, x: hv.x, y: hv.y, p: hv.p };
+      hl.perron = { ...(hl.perron || {}), [`0:${hn}`]: '5', [`1:${hn}`]: '1' };
+      const t5 = T.spoorTak(st, '5'), t1 = T.spoorTak(st, '1');
+      rijBanen(T.net, hl, sp.jaar, T.perronDoel(hl));
+      const meet = (pts, doel) => { let bd = Infinity, door = 0, n = 0; for (let k = 2; k < pts.length; k += 2) { const ax = pts[k - 2], ay = pts[k - 1], L = Math.hypot(pts[k] - ax, pts[k + 1] - ay);
+          if (Math.hypot(ax - hv.x, ay - hv.y) > 600) continue;
+          for (let f = 0; f < 1; f += Math.min(1, 2 / (L || 1))) { const x = ax + (pts[k] - ax) * f, y = ay + (pts[k + 1] - ay) * f; n++; if (T.perronOp(x, y)) door++; if (doel) bd = Math.min(bd, Math.hypot(x - doel.x, y - doel.y)); } }
+        return { bd: Math.round(bd * 10) / 10, door, n }; };
+      const mh = hl._banen && meet(hl._banen[0].route.pts, t5), mt = hl._banen && meet(hl._banen[1].route.pts, t1), v = T.lijnVorm(hl);
+      const lengte = c => c.reduce((s2, [lo, la], k) => k ? s2 + Math.hypot((lo - c[k - 1][0]) * 68000, (la - c[k - 1][1]) * 111000) : 0, 0);
+      const delen = v.coordinates?.map(c => Math.round(lengte(c))) || [];
+      log('Hilversum', hl.nr, hn, '| OSM-spoor 5:', !!t5, '1:', !!t1, '| heen tot spoor 5:', mh?.bd, 'm, door perron', mh?.door, 'van', mh?.n, '| terug tot spoor 1:', mt?.bd, 'm, door perron', mt?.door, '| lijn in', delen.length, 'delen, m:', delen.slice(0, 8).join(','));
+      if (t5 && t1 && (!(mh?.bd < 3) || !(mt?.bd < 3) || mh.door > 2 || mt.door > 2)) fouten.push('rijdt niet over het gekozen perronspoor in Hilversum'); } }
 // nieuwe lijn bouwen: trein Amersfoort Centraal -> Amsterdam Centraal, met 'overal stoppen'
 if (process.env.BOUW !== '0') { const G = await import('../js/geo.js'); const S0 = await import('../js/spel.js'); const sp = globalThis.__ovTest.spel;
   const st = n => globalThis.__ovTest.stations.find(s => s.n === n);
