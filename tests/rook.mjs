@@ -425,7 +425,7 @@ if (process.env.BOUW !== '0') { const G = await import('../js/geo.js'); const S0
   delete globalThis.__map.querySourceFeatures; document.querySelector('[data-tool="kijk"]')?.click(); }
 // interieur: nieuwe serie met premium (massagestoelen) en restauratie kopen, lijn erop zetten, catering en restauratie per lijn, verbouwen
 { const sp = globalThis.__ovTest.spel, l = sp.lijnen.filter(x => !x.bijzonder && x.modus === 'trein').at(-1);
-  if (l) { const tekst = () => document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' ');
+  const { basisId } = await import('../js/comfort.js'), { TYPE: TY } = await import('../js/vloot.js'); document.querySelector('[data-paneel="vloot"]').click(); await wacht(50); const kanSerie = l && (sp.voertuigen[basisId(l.typeId)] = Math.max(4, sp.voertuigen[basisId(l.typeId)] || 0), document.querySelector('[data-paneel="vloot"]').click(), await wacht(30), document.querySelector('[data-paneel="vloot"]').click(), await wacht(50), !!document.querySelector(`[data-actie="serie-open"][data-type="${basisId(l.typeId)}"]`)); document.querySelector('[data-paneel="vloot"]').click(); if (l && !kanSerie) log('interieur overgeslagen: samengestelde trein'); else if (l) { const tekst = () => document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' ');
     const basis = (await import('../js/comfort.js')).basisId(l.typeId); sp.voertuigen[basis] = Math.max(4, sp.voertuigen[basis] || 0);
     document.querySelector('[data-paneel="vloot"]').click(); await wacht(50);
     document.querySelector(`[data-actie="serie-open"][data-type="${basis}"]`).click(); await wacht(50);
