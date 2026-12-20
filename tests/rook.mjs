@@ -119,7 +119,7 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
       const inv = document.querySelector('#paneel-inhoud [data-wijzig="sporen-aantal"]'); if (inv) { inv.value = '6'; inv.dispatchEvent(new window.Event('change')); await wacht(50);
         const t3 = document.getElementById('paneel-inhoud').textContent.replace(/\s+/g, ' '); log('Hilversum zelf 6:', (t3.match(/\d+ perronsporen \([^)]*\)/) || ['?'])[0]); if (!/6 perronsporen \(zelf/.test(t3)) fouten.push('eigen aantal sporen werkt niet');
         const inv2 = document.querySelector('#paneel-inhoud [data-wijzig="sporen-aantal"]'); inv2.value = ''; inv2.dispatchEvent(new window.Event('change')); await wacht(50); } } }
-  log('sporen klaar | fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
+  log('sporen klaar | fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); globalThis.__ovTest.openPaneel('lijn', l); await wacht(50); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
   // rijden naar het gekozen perronspoor (Hilversum heen spoor 5, terug spoor 1): over de wissels, niet door een perron;
   // de lijn op de kaart splitst alleen waar heen en terug echt uit elkaar gaan
   { const T = globalThis.__ovTest, sp = T.spel, hv = T.stations.find(x => x.n === 'Hilversum' && x.s === 'trein'), { rijBanen } = await import('../js/spoorvolg.js');

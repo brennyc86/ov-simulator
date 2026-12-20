@@ -9,7 +9,7 @@ const S = await import('../js/spel.js'), P = await import('../js/spoorplan.js');
 const j = document.getElementById('s-jaar');
 await tot(() => { j.value = '2026'; j.oninput?.(); return document.querySelectorAll('input[name="vervoerder"]').length > 0; }, 400000);
 document.querySelector(`#s-soort [data-v="${wie === 'nieuw' ? 'blanco' : 'bestaand'}"]`).click(); await wacht(200);
-if (wie !== 'nieuw') { const r = [...document.querySelectorAll('input[name="vervoerder"]')]; r.forEach(x => x.removeAttribute('checked')); r.find(x => x.value === wie).setAttribute('checked', ''); }
+if (wie !== 'nieuw') { await tot(() => { j.value = '2026'; j.oninput?.(); return [...document.querySelectorAll('input[name="vervoerder"]')].length > 0; }, 100000); const r = [...document.querySelectorAll('input[name="vervoerder"]')]; r.forEach(x => x.removeAttribute('checked')); (r.find(x => x.value === wie) || r.find(x => /NS$|:NS/.test(x.value))).setAttribute('checked', ''); }
 await document.getElementById('s-start').onclick(); await tot(() => !document.getElementById('start').open, 60000);
 const T = globalThis.__ovTest, sp = T.spel, net = T.net, AI = (await import('../js/ai.js')).AI;
 const st = n => T.stations.find(s => s.n === n && s.s === 'trein');

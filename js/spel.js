@@ -373,11 +373,11 @@ export function ritLoop(lijn, r, v, stops = lijn._ritWacht?.get(`${r}:${v}`)) {
     const rnd = strooi(`${lijn.id}|${sl}`), druk = isSpits(dagNu, v) ? 0.07 : 0.01, laat = Math.min(240, ((MODI[lijn.modus].keer || 4) - 1.5) * 60), stop = P.weg[1] != null ? lijn._halteTijd : 0;
     for (let i = 1; i < n; i++) {
       const plan = P.aan[i] - P.weg[i - 1], af = uit.weg[i - 1] - P.weg[i - 1]; // af: zoveel later (of eerder) dan gepland
-      let rit = plan * (1 + druk + (rnd() - 0.5) * 0.3) - (af > 0 ? Math.min(af * 0.3, plan * 0.15) : 0);
+      let rit = plan * (1.05 + druk + (rnd() - 0.5) * 0.5) - (af > 0 ? Math.min(af * 0.3, plan * 0.15) : 0);
       rit = Math.max(Math.min(plan, min[i]), rit);
       const aan = Math.max(uit.weg[i - 1] + Math.min(plan, min[i]), Math.min(P.aan[i] + laat, Math.max(P.aan[i] - 150, uit.weg[i - 1] + rit)));
       uit.aan.push(aan); uit.holds.push(null);
-      const q = rnd(), instap = q < 0.3 ? 3 : stop * (0.5 + q * 0.7); // niemand aan de halte: rijdt door
+      const q = rnd(), instap = q < 0.25 ? 3 : stop * (0.6 + q * 1.1); // niemand aan de halte: rijdt door
       uit.weg.push(i === n - 1 ? aan : isTijdhalte(lijn, r, i) ? Math.max(P.weg[i], aan + instap) : aan + instap);
     }
     lijn._loop.set(sl, uit); return uit;

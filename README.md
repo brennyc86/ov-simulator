@@ -24,5 +24,7 @@ elk rechts op hun eigen spoor rijden.
 ```bash
 git archive origin/data | tar -x -C data      # data van de data-tak (data/ staat in .gitignore)
 cd tests && npm install && cd ..
+node tests/schema.mjs nieuw                   # schema tegen de echte aankomst- en vertrektijden (of: gtfs:concern:NS)
+node tests/bus.mjs                            # bussen: afwijking onderweg en tijdhaltes (zonder data)
 node tests/rook.mjs 2026 gtfs:IFF:NS          # of: node tests/rook.mjs 1925
 ```
