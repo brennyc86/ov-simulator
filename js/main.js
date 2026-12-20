@@ -35,7 +35,7 @@ import { muziekAan, muziekUit, muziekSpeelt, zetLiedje, LIEDJES } from './muziek
 import { Territorium, gebied as gebiedVlak, binnen as gebiedBinnen } from './territorium.js';
 import { vervoerdersIn, gebiedVan, stationsnaam, LIJNJAREN, LIJNJAREN_DEEL } from './historie.js';
 import { genereerVervoerder } from './genereer.js';
-import { perronAantal, wijsToe, bezetting, spoorIndeling } from './sporen.js';
+import { perronAantal, wijsToe, bezetting, spoorIndeling, basis } from './sporen.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -103,14 +103,27 @@ function stationsJaren(lijst) {
     if (b > (st.b || 0)) st.b = b;
   }
 }
+// De dienstregeling noemt alleen sporen waar nu treinen stoppen; een perronspoor dat er wel ligt maar nu niet gebruikt
+// wordt (Hilversum spoor 1) komt uit de perronnummers van OSM. Nummers ver boven de rest horen bij iets anders (metro).
+function metOsmPerrons(x, y, c) {
+  const heel = new Set(c.map(basis)), max = Math.max(0, ...[...heel].map(Number).filter(Number.isFinite)), extra = new Set();
+  const ci = Math.floor(x / 1000), cj = Math.floor(y / 1000);
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const e of D.spoorNr.get(i + ',' + j) || []) {
+    if (e.soort) continue; const m = (e.pts.length >> 2) * 2; if (Math.hypot(e.pts[m] - x, e.pts[m + 1] - y) > 400) continue;
+    for (const r of e.ref.split(/[;,/]/).map(t => t.trim())) if (/^[1-9]\d?[a-z]?$/.test(r) && !heel.has(basis(r)) && +basis(r) <= max + 2) extra.add(r); }
+  return extra.size ? [...c, ...extra] : c;
+}
 async function laadData() {
   // spoornet per provincie (data/spoor/index.json): pas bij de start van een spel laden wat nodig is; anders het hele net
   D.spoorIndex = (await json('data/spoor/index.json'))?.delen || null;
   const [spoor, st, w, pl, ve, ha, vv, hi, vl, pr] = await Promise.all([D.spoorIndex ? null : 'data/spoor.json', 'data/stations.json', 'data/wissels.json',
     'data/plaatsen.json', 'data/veren.json', 'data/haltes.json', 'data/vervoerders.json', 'data/historie.json', 'data/vliegvelden.json', 'data/perrons.json'].map(p => p ? json(p) : Promise.resolve(null)));
-  const [po, hs, tr, sg, bb, vz, gz, sj] = await Promise.all(['data/polders.json', 'data/historisch.json', 'data/trolley.json', 'data/stationsgebouwen.json', 'data/bebouwing.json', 'data/voorzieningen.json', 'data/grenzen.json', 'data/sporen.json'].map(json));
+  const [po, hs, tr, sg, bb, vz, gz, sj, snr] = await Promise.all(['data/polders.json', 'data/historisch.json', 'data/trolley.json', 'data/stationsgebouwen.json', 'data/bebouwing.json', 'data/voorzieningen.json', 'data/grenzen.json', 'data/sporen.json', 'data/spoornummers.json'].map(json));
+  D.spoorNr = new Map(); // spoornummers uit OSM: perronranden (soort 0) en sporen (soort 1) met een nummer, raster van 1 km
+  for (const [soort, ref, x0, y0, ...d] of snr?.s || []) { const pts = [x0, y0]; let x = x0, y = y0; for (let k = 0; k < d.length; k += 2) { x += d[k]; y += d[k + 1]; pts.push(x, y); }
+    const k = Math.floor(x0 / 1000) + ',' + Math.floor(y0 / 1000); if (!D.spoorNr.has(k)) D.spoorNr.set(k, []); D.spoorNr.get(k).push({ soort, ref: String(ref), pts }); }
   D.echteSporen = new Map(); // echte perronsporen per treinstation (GTFS), op een raster van 1 km
-  for (const [n, x, y, c] of sj?.s || []) { const k = Math.floor(x / 1000) + ',' + Math.floor(y / 1000); if (!D.echteSporen.has(k)) D.echteSporen.set(k, []); D.echteSporen.get(k).push({ n, x, y, c }); }
+  for (const [n, x, y, c] of sj?.s || []) { const k = Math.floor(x / 1000) + ',' + Math.floor(y / 1000); if (!D.echteSporen.has(k)) D.echteSporen.set(k, []); D.echteSporen.get(k).push({ n, x, y, c: metOsmPerrons(x, y, c) }); }
   D.grenzen = gz; // land, provincie, regio en gemeente (voor het territorium en het kiezen van een lege regio)
   // bestemmingen (musea, zwembaden, winkelcentra ...) voor de kaart en voor opdrachten
   D.voorz = (vz?.v || []).map(([n, x, y, k]) => ({ n, x, y, s: vz.soorten[k] })).filter(v => v.s !== 'bedrijventerrein');
@@ -169,6 +182,32 @@ function landSinds(x, y) {
   return 0;
 }
 const lijnGeo = pts => { const c = []; for (let k = 0; k < pts.length; k += 2) c.push(lonlat(pts[k], pts[k + 1])); return c; };
+// Lijn op de kaart: waar heen en terug naast elkaar rijden (gewoon dubbelspoor) één lijn; waar ze uit elkaar gaan
+// (andere perronsporen, wissels bij grote stations) twee lijnen, elk over het spoor van zijn richting.
+let banenTeken = null;
+const APART = 9, APART_STATION = 3; // m: verder uit elkaar dan dubbelspoor (~4,5 m); rond een station met 3 of meer perronsporen telt elk spoor
+function lijnVorm(l) {
+  const b = l._banen; if (!b || l.modus !== 'trein') return { type: 'LineString', coordinates: lijnGeo(l.route.pts) };
+  if (l._vormVan === b) return l._vorm;
+  const raster = pts => { const g = new Map(); for (let k = 2; k < pts.length; k += 2) { // elk stuk in alle cellen die het raakt
+    for (let i = Math.floor(Math.min(pts[k - 2], pts[k]) / 50); i <= Math.floor(Math.max(pts[k - 2], pts[k]) / 50); i++) for (let j = Math.floor(Math.min(pts[k - 1], pts[k + 1]) / 50); j <= Math.floor(Math.max(pts[k - 1], pts[k + 1]) / 50); j++) {
+      const c = i + ',' + j; if (!g.has(c)) g.set(c, []); g.get(c).push(k); } } return g; };
+  const dichtst = (x, y, pts, g) => { let b = null, bd = Infinity; const ci = Math.floor(x / 50), cj = Math.floor(y / 50);
+    for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const k of g.get(i + ',' + j) || []) {
+      const ax = pts[k - 2], ay = pts[k - 1], dx = pts[k] - ax, dy = pts[k + 1] - ay, l2 = dx * dx + dy * dy || 1e-9, f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
+      const d = Math.hypot(x - ax - dx * f, y - ay - dy * f); if (d < bd) { bd = d; b = [ax + dx * f, ay + dy * f]; } }
+    return { d: bd, b }; };
+  const [h, t] = [b[0].route.pts, b[1].route.pts], g = raster(h), uit = [lijnGeo(h)]; // heen helemaal; terug alleen waar hij apart ligt
+  const groot = l.haltes.filter(h2 => new Set((echteSporenBij({ x: h2.x, y: h2.y, naam: h2.naam })?.c || []).map(basis)).size > 2);
+  let cur = null, vorig = null, rust = 0;
+  for (let k = 0; k < t.length; k += 2) { const q = dichtst(t[k], t[k + 1], h, g), punt = lonlat(t[k], t[k + 1]), l2 = k ? Math.hypot(t[k] - t[k - 2], t[k + 1] - t[k - 1]) : 0;
+    const grens = q.d > APART_STATION && groot.some(h2 => Math.abs(h2.x - t[k]) < 900 && Math.abs(h2.y - t[k + 1]) < 900) ? APART_STATION : APART;
+    if (q.d > grens) { if (!cur) { cur = vorig ? [vorig] : []; uit.push(cur); } cur.push(punt); rust = 0; }
+    else if (cur) { rust += l2; cur.push(punt); if (q.d < 1 || rust > 150) { if (q.b) cur.push(lonlat(...q.b)); cur = null; } } // aansluiten op de andere lijn
+    vorig = punt; }
+  l._vormVan = b; l._vorm = uit.length > 1 ? { type: 'MultiLineString', coordinates: uit.filter(c => c.length > 1) } : { type: 'LineString', coordinates: uit[0] };
+  return l._vorm;
+}
 const NK = netKleuren();
 const KD = false; // de kaart heeft één thema, ook in donkere modus
 let wegen = null;
@@ -611,7 +650,7 @@ function eigenNetBijwerken() {
   }) });
   try { kruisingenTekenen(); } catch (e) { console.warn('kruisingen', e); }
   kaart.bron('eigen-spoor', { type: 'FeatureCollection', features: spel.spoor.map(sp => ({ type: 'Feature', properties: { klaar: sp.klaar ? 1 : 0 }, geometry: { type: 'LineString', coordinates: sp.punten.map(p => lonlat(p[0], p[1])) } })) });
-  kaart.bron('eigen-lijnen', { type: 'FeatureCollection', features: spel.lijnen.filter(l => l.route?.pts?.length >= 4).map(l => ({ type: 'Feature', properties: { id: l.id, kl: !l.actief ? '#8a8f8c' : selectie?.lijn === l ? '#f2c14e' : lijnKleur(l) }, geometry: { type: 'LineString', coordinates: lijnGeo(l.route.pts) } })) });
+  kaart.bron('eigen-lijnen', { type: 'FeatureCollection', features: spel.lijnen.filter(l => l.route?.pts?.length >= 4).map(l => ({ type: 'Feature', properties: { id: l.id, kl: !l.actief ? '#8a8f8c' : selectie?.lijn === l ? '#f2c14e' : lijnKleur(l) }, geometry: lijnVorm(l) })) });
   kaart.bron('eigen-haltes', { type: 'FeatureCollection', features: spel.haltes.map(h => ({ type: 'Feature', properties: { n: h.naam + (!isKlaar(h) ? ' (in aanbouw)' : ''), m: h.modus, klaar: isKlaar(h) ? 1 : 0 }, geometry: { type: 'Point', coordinates: lonlat(h.x, h.y) } })) });
 }
 
@@ -624,7 +663,7 @@ function stationZichtbaar(s, jaar) {
 
 // bewegende laag: voertuigen en bouwgereedschap
 const zichtLijnen = [];
-globalThis.__ovTest = { zichtLijnen, openPaneel: (...a) => openPaneel(...a), get bouwData() { return bouw; }, get territorium() { return territorium; }, wegBij: (...a) => wegBij(...a), halteOpWeg: (...a) => halteOpWeg(...a), get spel() { return spel; }, get net() { return net; }, get omlopen() { return omlopen; }, get plaatsen() { return D.plaatsen; }, get stations() { return D.stations; }, get halteGroepen() { return D.halteGroepen; }, kandidatenTest: m => kandidaten(m), routeVoor: (m, p) => routeVoor(m, p), aansluiten: (p, m) => aansluiten(p, m), get voorz() { return D.voorz; }, get ai() { return AI; }, get paneel() { return paneelData; }, open: (a, b) => openPaneel(a, b), get bouw() { return bouw; }, get tool() { return tool; }, get kaart() { return kaart; }, dagVoorbij: () => dagVoorbij(), bouwOpleveren: () => bouwOpleveren(), hud: () => hud() }; // voor tests/rook.mjs
+globalThis.__ovTest = { zichtLijnen, openPaneel: (...a) => openPaneel(...a), perronDoel: l => { perronCache.clear(); return perronDoel(l); }, spoorTak: (st, c) => spoorTak(st, c), lijnVorm: l => lijnVorm(l), perronOp: (...a) => D.perrons.op(...a), get bouwData() { return bouw; }, get territorium() { return territorium; }, wegBij: (...a) => wegBij(...a), halteOpWeg: (...a) => halteOpWeg(...a), get spel() { return spel; }, get net() { return net; }, get omlopen() { return omlopen; }, get plaatsen() { return D.plaatsen; }, get stations() { return D.stations; }, get halteGroepen() { return D.halteGroepen; }, kandidatenTest: m => kandidaten(m), routeVoor: (m, p) => routeVoor(m, p), aansluiten: (p, m) => aansluiten(p, m), get voorz() { return D.voorz; }, get ai() { return AI; }, get paneel() { return paneelData; }, open: (a, b) => openPaneel(a, b), get bouw() { return bouw; }, get tool() { return tool; }, get kaart() { return kaart; }, dagVoorbij: () => dagVoorbij(), bouwOpleveren: () => bouwOpleveren(), hud: () => hud() }; // voor tests/rook.mjs
 // ---------------------------------------------------------------- tunnels
 // per route (lijn of rijbaan) eenmalig: waar ligt hij ondergronds? [s0, s1, ...] = stukken in meters langs de route
 let tunnelBudget = 0, tunnelTot = 0;
@@ -924,7 +963,7 @@ function tekenBoven(ctx, k) {
     const lijnen = [...new Set(vt.map(v => v.lijn))];
     for (const l of lijnen) {
       if (opSpoorNodig(l)) { lijnOpSpoor(net, l, spel.jaar); if (l._spoor && l.echt && !l.ai) delete l.echt.km; snapVolgende = performance.now() + 600; break; }
-      if (banenNodig(l)) { rijBanen(net, l, spel.jaar); snapVolgende = performance.now() + 600; break; }
+      if (banenNodig(l)) { rijBanen(net, l, spel.jaar, perronDoel(l)); clearTimeout(banenTeken); banenTeken = setTimeout(() => eigenNetBijwerken(), 1500); snapVolgende = performance.now() + 600; break; }
     }
   }
   // volgen: de kaart schuift mee met het gevolgde voertuig
@@ -2918,10 +2957,13 @@ function wijzig(w, i) {
     case 'perron': { const k = `${+i.dataset.r}:${i.dataset.h}`; l.perron = l.perron || {};
       if (i.value) l.perron[k] = i.value; else delete l.perron[k]; if (!Object.keys(l.perron).length) delete l.perron;
       const sp = sporenBij({ naam: i.dataset.st, x: +i.dataset.x, y: +i.dataset.y, p: +i.dataset.p }), x = sp.toe.get(perronSleutel(l, +i.dataset.r));
+      banenOpnieuw(+i.dataset.x, +i.dataset.y);
+      if (i.value && l.modus === 'trein' && l.vertrek?.[1]?.length) { rijBanen(net, l, spel.jaar, perronDoel(l)); const r = +i.dataset.r, volg = r ? [...l.haltes].reverse() : l.haltes;
+        if (l._perronMis?.[r].some(m => volg[m].naam === i.dataset.h)) melding(`Vanuit deze richting liggen er geen wissels naar spoor ${i.value}. De trein rijdt op de kaart over het spoor waar hij wel kan komen.`, 8000); }
       if (x?.botst.length) melding(`Let op: op spoor ${x.spoor} staat dan ook ${x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', ')}. Kies een ander spoor of verschuif de tijden.`, 7000);
       break; }
     case 'sporen-aantal': { const k = i.dataset.k, n = Math.max(0, Math.min(40, Math.round(+i.value || 0))); spel.sporenAantal = spel.sporenAantal || {};
-      if (n) spel.sporenAantal[k] = n; else delete spel.sporenAantal[k]; break; }
+      if (n) spel.sporenAantal[k] = n; else delete spel.sporenAantal[k]; banenOpnieuw(+i.dataset.x, +i.dataset.y); break; }
     case 'lijn-naam': l.naam = i.value.trim().slice(0, 80); break;
     case 'freq': { for (const p of i.dataset.p.split(',')) l.interval[p] = +i.value || 999;
       l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
@@ -4271,7 +4313,7 @@ async function voorrekenen(gebied = null) {
   for (let i = 0; i < werk.length; i++) {
     const l = werk[i];
     if (l._spoor === undefined && !l.route.takken) { lijnOpSpoor(net, l, spel.jaar); if (l._spoor && l.echt && !l.ai) delete l.echt.km; }
-    if (!l.ai && l._banenVan !== l.route.pts && l.vertrek?.[1]?.length) rijBanen(net, l, spel.jaar);
+    if (!l.ai && l._banenVan !== l.route.pts && l.vertrek?.[1]?.length) rijBanen(net, l, spel.jaar, perronDoel(l));
     if (performance.now() - t0 > 40) { laad.zet(0.05 + 0.95 * (i + 1) / werk.length, `Routes op het spoor leggen (${i + 1} van ${werk.length})`); await new Promise(r => setTimeout(r, 0)); t0 = performance.now(); }
   }
   laad.zet(1, 'Klaar'); laad.verberg();
@@ -4294,7 +4336,7 @@ const pakPts = pts => { const v = vereenvoudig(pts, 6), u = []; let px = 0, py =
 const pakUit = d => { const u = []; let x = 0, y = 0; for (let i = 0; i < d.length; i += 2) { x += d[i]; y += d[i + 1]; u.push(x, y); } return u; };
 function opslagVorm() {
   const kopie = { ...spel, lijnen: spel.lijnen.map(l => {
-    const { cum, km, t, tr, vertrek, _vangst, _spoor, _altD, _typ, _banen, _banenVan, _tunnel, _tunnelVan, _trolley, _ontwerp, _sam, _eff, _halteTijd, _vorigeTr, trMin, _vraag, _vraagDag, _omloopN, _concept, bbox, nodig, duur, lengteKm, stat, bezetting, ...rest } = l;
+    const { cum, km, t, tr, vertrek, _vangst, _spoor, _altD, _typ, _banen, _banenVan, _vorm, _vormVan, _perronMis, _tunnel, _tunnelVan, _trolley, _ontwerp, _sam, _eff, _halteTijd, _vorigeTr, trMin, _vraag, _vraagDag, _omloopN, _concept, bbox, nodig, duur, lengteKm, stat, bezetting, ...rest } = l;
     for (const k of ['_lk', '_st', '_stVan', '_stopVan', '_ritWacht', '_kruis', '_blok', '_blokVan', '_blokJaar', '_blokVersie', '_vf']) delete rest[k]; // afgeleid, wordt opnieuw berekend
     if (l.bron && !l.aangepast) { delete rest.route; delete rest.echt; }
     else {
@@ -4725,6 +4767,35 @@ function sporenBij(st) {
   const uit = { P: indeling.heel.length, indeling, echt: indeling.echt, eigenAantal, toe: wijsToe(groepen, indeling), info };
   perronCache.set(sl, uit); return uit;
 }
+// Het OSM-spoor (tak van het spoornet) van perronspoor `code` bij station st: eerst een spoor met railway:track_ref,
+// anders het spoor langs een perronrand met dat nummer (bij een helft als 4a ook het hele spoor 4). Geeft { t, x, y } of null.
+const spoorTakCache = new Map();
+const opTak = (t, x, y) => { let b = null; const p = t.pts; for (let k = 2; k < p.length; k += 2) { const ax = p[k - 2], ay = p[k - 1], dx = p[k] - ax, dy = p[k + 1] - ay, l2 = dx * dx + dy * dy || 1e-9, f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)), px = ax + dx * f, py = ay + dy * f, d = Math.hypot(x - px, y - py); if (!b || d < b.d) b = { x: px, y: py, d }; } return b; };
+function spoorTak(st, code) {
+  const sl = `${stationSleutel(st)}#${code}#${spel.jaar}#${net.takken.length}#${net.eigen.length}`; if (spoorTakCache.net !== net) { spoorTakCache.clear(); spoorTakCache.net = net; } if (spoorTakCache.has(sl)) return spoorTakCache.get(sl);
+  const kand = [], ci = Math.floor(st.x / 1000), cj = Math.floor(st.y / 1000), refs = e => e.ref.split(/[;,/]/).map(x => x.trim());
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const e of D.spoorNr?.get(i + ',' + j) || []) {
+    const m = e.pts.length / 2 | 0, mx = e.pts[(m >> 1) * 2], my = e.pts[(m >> 1) * 2 + 1]; const d = Math.hypot(mx - st.x, my - st.y); if (d < 700) kand.push({ ...e, mx, my, d }); }
+  let uit = null;
+  for (const c of [String(code), basis(code)]) { for (const soort of [1, 0]) {
+    const lijst = kand.filter(e => e.soort === soort && refs(e).length === 1 && refs(e)[0] === c).sort((a, b) => a.d - b.d);
+    for (const e of lijst) {
+      const pp = []; for (let k = 0; k < e.pts.length; k += 2) pp.push([e.pts[k], e.pts[k + 1]]);
+      const stap = Math.max(1, Math.floor(pp.length / 10)), monster = pp.filter((_, k) => k % stap === 0);
+      let beste = null; for (const b of net.takkenBij(e.mx, e.my, 'trein', spel.jaar, 40, 25, 10)) { const gem = monster.reduce((s2, [x, y]) => s2 + opTak(b.t, x, y).d, 0) / monster.length; if (!beste || gem < beste.gem) beste = { t: b.t, gem }; }
+      if (beste && beste.gem < (soort ? 3 : 6)) { const q = opTak(beste.t, st.x, st.y); uit = { t: beste.t, x: q.x, y: q.y }; break; }
+    }
+    if (uit) break; } if (uit) break; }
+  spoorTakCache.set(sl, uit); return uit;
+}
+// voor de rijbanen van een eigen treinlijn: per richting en halte het spoor waar hij stopt (gekozen, echt of automatisch)
+function perronDoel(l) {
+  if (l.ai || l.modus !== 'trein' || !D.spoorNr?.size) return null;
+  return (r, i) => { const h = (r ? [...l.haltes].reverse() : l.haltes)[i], sv = h && perronVinder()(h.x, h.y); if (!sv) return null;
+    const st = { naam: sv.st.n, x: sv.st.x, y: sv.st.y, p: sv.st.p }, code = sporenBij(st).toe.get(perronSleutel(l, r))?.spoor; return code ? spoorTak(st, code) : null; };
+}
+// na een andere spoorkeuze: de rijbanen van de eigen treinlijnen bij dat station opnieuw uitrekenen
+const banenOpnieuw = (x, y) => { for (const l2 of spel.lijnen) if (l2.modus === 'trein' && l2.haltes?.some(h => Math.hypot(h.x - x, h.y - y) < 400)) { l2._banen = null; l2._banenVan = null; } };
 // spoor van een trein bij een station: keuzelijst voor eigen lijnen (auto of een vast spoor), met ⚠ als er tegelijk een andere trein staat
 function spoorKeuze(l, r, naam, st) {
   const sp = sporenBij(st), x = sp.toe.get(perronSleutel(l, r)); if (!x) return '';
@@ -4846,7 +4917,7 @@ function stationOverzicht(s) {
   const sp = rijen.some(x => x.l.modus === 'trein') ? sporenBij(s) : null;
   return `<div class="rij"><button class="knop hoofd" data-actie="station-verbouw">Verbouwen</button></div>
     <h2>${esc(s.naam)}</h2><p class="klein">${s.eigen ? 'Jouw station' : 'Bestaand station'}${s.p ? ` · ongeveer ${s.p} sporen` : ''}${sp ? ` · ${sp.P} perronsporen ${sp.eigenAantal ? '(zelf ingesteld)' : sp.echt ? `(uit de dienstregeling: ${esc(sp.indeling.heel.join(', '))}${sp.indeling.alle.length > sp.indeling.heel.length ? ', sommige in a- en b-deel' : ''})` : '(geschat)'}` : ''} · nu ${S.klok(nu)}</p>
-    ${sp ? `<label class="veld" style="max-width:22em">Aantal perronsporen (leeg = ${sp.echt ? 'uit de dienstregeling' : 'schatting'})<input type="number" min="1" max="40" value="${sp.eigenAantal || ''}" placeholder="${sp.P}" data-wijzig="sporen-aantal" data-k="${esc(stationSleutel(s))}" style="width:5em"></label>` : ''}
+    ${sp ? `<label class="veld" style="max-width:22em">Aantal perronsporen (leeg = ${sp.echt ? 'uit de dienstregeling' : 'schatting'})<input type="number" min="1" max="40" value="${sp.eigenAantal || ''}" placeholder="${sp.P}" data-wijzig="sporen-aantal" data-k="${esc(stationSleutel(s))}" data-x="${s.x}" data-y="${s.y}" style="width:5em"></label>` : ''}
     <div class="rij">${knop(60, '1 uur', stationVenster === 60)}${knop(120, '2 uur', stationVenster === 120)}${knop(180, '3 uur', stationVenster === 180)}${knop('eigen', 'Alleen eigen lijnen', stationEigen)}</div>
     ${toon.length ? `<div style="overflow-x:auto"><table class="tabel klein"><tr><th class="getal">Aan</th><th class="getal">Vertrek</th><th>Spoor</th><th>Lijn</th><th>Vervoerder</th><th>Richting</th><th title="vertrekken van andere lijnen 2 tot 10 min na aankomst">Aansluiting</th><th class="getal">Wachtend</th></tr>
       ${toon.map((x, k) => `<tr><td class="getal">${x.aan != null ? S.klok(Math.floor(x.aan)) : ''}</td><td class="getal"><b>${x.weg != null ? S.klok(Math.floor(x.weg)) : ''}</b></td>
