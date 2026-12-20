@@ -3,7 +3,7 @@
 // pauze en 's nachts gaat een trein, metro of tram naar een opstelspoor in de buurt en komt op tijd terug.
 // Bussen blijven bij hun eindhalte staan. Omlopen worden per pool berekend: alle lijnen van één vervoerder
 // met hetzelfde soort vervoer en materieel, zodat een trein na aankomst ook op een andere lijn verder kan.
-import { ritPositie, ritPlek, puntOp, eenhedenNu } from './spel.js';
+import { ritPositie, ritPlek, ritLoop, isBus, puntOp, eenhedenNu } from './spel.js';
 import { MODI, TYPE } from './vloot.js';
 
 const SPOOR = ['trein', 'metro', 'sneltram', 'tram'];
@@ -14,8 +14,6 @@ const rangeerV = lengte => lengte > 2000 ? LEEG_V : RANGEER_V;
 const ZOEK = { trein: 12000, metro: 6000, sneltram: 5000, tram: 5000 };
 
 const tijden = (l, r) => l.tr?.[r] || l.t;
-// vaste wachttijden uit de spoorplanner (s, opgeteld over de rit)
-const extraVan = (l, r, v) => { const w = l._ritWacht?.get(`${r}:${v}`); if (!w) return 0; let s = 0; for (const x of w) s += x.w; return s; };
 const eindVan = (l, r) => { const h = l.haltes; return r ? h[0] : h[h.length - 1]; };
 const beginVan = (l, r) => { const h = l.haltes; return r ? h[h.length - 1] : h[0]; };
 
@@ -27,10 +25,11 @@ export function maakOmloop(lijnen) {
     for (let r = 0; r < 2; r++) {
       const t = tijden(l, r);
       if (!t?.length) continue;
-      const duur = t[t.length - 1] / 60;
+      const duur = t[t.length - 1] / 60, bus = isBus(l);
       for (const v of l.vertrek[r]) {
         if (l._kruis?.mislukte?.includes(`${r}:${v}`)) continue;
-        const rit = { l, r, dep: v, arr: v + duur + extraVan(l, r, v) / 60, van: beginVan(l, r), naar: eindVan(l, r) };
+        const echt = ritLoop(l, r, v).aan.at(-1) / 60; // arr: echte aankomst; klaar: waar de omloop op rekent (bussen: volgens schema, want die lopen elke dag anders)
+        const rit = { l, r, dep: v, arr: v + echt, klaar: v + (bus ? duur : echt), van: beginVan(l, r), naar: eindVan(l, r) };
         ritten.push(rit);
         // in de spits gekoppeld: een tweede eenheid rijdt dezelfde rit mee (komt van het opstelspoor en gaat erheen terug)
         for (let e = 1; e < eenhedenNu(l, v); e++) ritten.push({ ...rit, koppel: e });
@@ -47,7 +46,7 @@ export function maakOmloop(lijnen) {
     let bi = -1;
     for (let k = 0; k < rij.length; k++) {
       const laatst = rij[k].ritten[rij[k].ritten.length - 1];
-      if (laatst.arr + keer > rit.dep) continue;
+      if ((laatst.klaar ?? laatst.arr) + keer > rit.dep) continue;
       if (bi < 0 || laatst.arr > rij[bi].ritten[rij[bi].ritten.length - 1].arr) bi = k;
     }
     let v;

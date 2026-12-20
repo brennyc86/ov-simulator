@@ -60,7 +60,7 @@ export const euroKort = n => {
   if (a >= 1e4) return `${t}€ ${Math.round(a / 1e3)}k`;
   return euro(n);
 };
-export const klok = m => { m = ((Math.floor(m) % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+export const klok = m => { m = ((Math.floor(m + 1e-6) % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 
 let teller = 1;
 export const nieuwId = p => `${p}${Date.now().toString(36)}${(teller++).toString(36)}`;
@@ -98,29 +98,36 @@ export function maakLijn(spel, { nr, naam, modus, typeId, haltes, route, interva
 // Het spoornet (voor de maximumsnelheid per baanvak) wordt door main.js gezet.
 let NET = null;
 export const zetNet = n => { NET = n; };
+let BAANJAAR = 2026;
+export const zetBaanJaar = j => { BAANJAAR = j; };
 // stopplekken langs het perron (main.js kent de perrons); per route eenmalig
 let STOPZOEKER = null;
 export const zetStopZoeker = f => { STOPZOEKER = f; };
 const STANDAARD_V = { 0: 120, 1: 80, 2: 70, 3: 50, 4: 60, 5: 80, 6: 60 };
-// stukken [{van, tot, v}] in meters langs de route, met de toegestane snelheid (km/u) per tak
+// stukken [{van, tot, v}] in meters langs de route, met de toegestane snelheid (km/u) van het spoor dat eronder ligt.
+// Altijd uit de getekende route (en niet uit route.takken): die is na opslaan en laden hetzelfde, dus het minimum ook.
+const baanCache = new WeakMap();
+const SPOORMODI = ['trein', 'metro', 'sneltram', 'tram'];
 function baanProfiel(lijn, factor) {
-  const tk = lijn.route?.takken;
-  if (!NET || !tk?.length || !['trein', 'metro', 'sneltram', 'tram'].includes(lijn.modus)) return null;
-  const tak = i => i >= 1e6 ? NET.eigen[i - 1e6] : NET.takken[i];
-  const T = tk.map(tak).filter(Boolean);
-  if (!T.length) return null;
-  const totaal = (lijn.route.lengte || lijn.cum[lijn.cum.length - 1] * factor);
-  const midden = T.slice(1, -1).reduce((a, t) => a + t.lengte, 0);
-  const rand = Math.max(0, totaal - midden), randDelen = T.length > 1 ? [T[0].lengte, T[T.length - 1].lengte] : [1, 0];
-  const randSom = randDelen[0] + randDelen[1] || 1;
-  const uit = []; let s = 0;
-  T.forEach((t, k) => {
-    const len = T.length === 1 ? totaal : k === 0 ? rand * randDelen[0] / randSom : k === T.length - 1 ? rand * randDelen[1] / randSom : t.lengte;
-    let v = t.vmax || STANDAARD_V[t.soort] || 100;
-    if (!t.vmax && t.soort === 0) v = t.sporen >= 2 ? 130 : 100;
-    if (t.dienst) v = Math.min(v, 40);
-    uit.push({ van: s, tot: s + len, v }); s += len;
-  });
+  if (!NET || !SPOORMODI.includes(lijn.modus)) return null;
+  const pts = lijn.route.pts, sig = `${NET.takken?.length}:${NET.eigen?.length}:${lijn.modus}:${BAANJAAR}`, c = baanCache.get(pts);
+  if (c?.sig === sig && c.net === NET) return c.uit;
+  const L = lijn.cum[lijn.cum.length - 1], STAP = Math.max(50, Math.min(100, L / 4)), v = [];
+  let mis = 0;
+  for (let s = STAP / 2; s < L; s += STAP) {
+    const [x, y] = puntOp(lijn, s), t = NET.dichtsteTak(x, y, lijn.modus, BAANJAAR, 40)?.t;
+    if (!t) { mis++; v.push(null); continue; }
+    v.push(t.dienst ? null : t.vmax || (t.soort === 0 ? (t.sporen >= 2 ? 130 : 100) : STANDAARD_V[t.soort] || 100));
+  }
+  let uit = null;
+  if (v.length && mis < v.length / 2) {
+    for (let i = 0; i < v.length; i++) if (v[i] == null) v[i] = v[i - 1] ?? v.find(x => x != null) ?? 80;
+    // één los meetpunt dat langzamer is dan allebei de buren: een wissel of een spoor ernaast, geen snelheidsbeperking
+    for (let i = 1; i < v.length - 1; i++) if (v[i] < v[i - 1] && v[i] < v[i + 1]) v[i] = Math.min(v[i - 1], v[i + 1]);
+    uit = [];
+    v.forEach((w, i) => { const l = uit[uit.length - 1], tot = i === v.length - 1 ? Infinity : (i + 1) * STAP * factor; if (l && l.v === w) l.tot = tot; else uit.push({ van: i * STAP * factor, tot, v: w }); });
+  }
+  baanCache.set(pts, { sig, net: NET, uit });
   return uit;
 }
 // Over de weg (bus, tram op straat): binnen de bebouwde kom 50, in centra en woonwijken 30, daarbuiten 80 km/u;
@@ -128,7 +135,7 @@ function baanProfiel(lijn, factor) {
 let PLAATSEN = [];
 export const zetPlaatsenVoorSnelheid = p => { PLAATSEN = (p || []).filter(x => x[3] >= 1500).map(x => ({ x: x[1], y: x[2], r: 250 + 9 * Math.sqrt(x[3]), rc: 120 + 3 * Math.sqrt(x[3]) })); };
 function wegProfiel(lijn, factor) {
-  if (!['bus', 'hov', 'belbus', 'tram'].includes(lijn.modus) || !PLAATSEN.length || lijn.route?.takken?.length) return null;
+  if (!['bus', 'hov', 'belbus', 'tram'].includes(lijn.modus) || !PLAATSEN.length) return null;
   const pts = lijn.route.pts, cum = lijn.cum, uit = [];
   const buiten = lijn.modus === 'hov' ? 100 : lijn.modus === 'tram' ? 70 : 80;
   for (let i = 1; i < cum.length; i++) {
@@ -140,22 +147,56 @@ function wegProfiel(lijn, factor) {
   }
   return uit;
 }
-// rijtijd (s) van a naar b (m langs de route): elk stuk op min(baanvak, materieel), plus optrekken en remmen
-function rijtijdProfiel(profiel, a, b, type) {
-  let t = 0, top = 0;
-  const vmat = type.vmax * 0.97;
-  for (const p of profiel) {
-    const lo = Math.max(a, p.van), hi = Math.min(b, p.tot);
-    if (hi <= lo) continue;
-    const v = Math.min(vmat, p.v) / 3.6;
-    t += (hi - lo) / v; top = Math.max(top, v);
+// Kortst mogelijke rijtijd (s) van a naar b (m langs de route), van stilstand tot stilstand: optrekken en remmen met de
+// versnelling van het voertuig, nooit harder dan het voertuig kan of dan er op dat stuk spoor of weg mag.
+function kortsteRijtijd(profiel, a, b, type) {
+  const acc = type.acc || 0.5, st = [];
+  for (const p of profiel) { const lo = Math.max(a, p.van), hi = Math.min(b, p.tot); if (hi > lo) st.push({ l: hi - lo, v: Math.max(5, Math.min(type.vmax, p.v)) / 3.6 }); }
+  if (!st.length) return 0;
+  // snelheid op de grenzen tussen de stukken: vooruit (optrekken) en terug (remmen)
+  const n = st.length, g = new Array(n + 1).fill(0);
+  for (let k = 1; k < n; k++) g[k] = Math.min(st[k - 1].v, st[k].v, Math.sqrt(g[k - 1] ** 2 + 2 * acc * st[k - 1].l));
+  for (let k = n - 1; k > 0; k--) g[k] = Math.min(g[k], Math.sqrt(g[k + 1] ** 2 + 2 * acc * st[k].l));
+  let t = 0;
+  for (let k = 0; k < n; k++) {
+    const { l, v } = st[k], u = g[k], w = g[k + 1], top = Math.min(v, Math.sqrt(acc * l + (u * u + w * w) / 2));
+    t += (2 * top - u - w) / acc + Math.max(0, l - (2 * top * top - u * u - w * w) / (2 * acc)) / Math.max(0.5, top);
   }
-  const d = b - a, acc = type.acc || 0.5;
-  if (!top) return d / (vmat / 3.6);
-  const haalbaar = Math.sqrt(Math.max(1, d) * acc); // korte stukken halen de topsnelheid niet
-  if (haalbaar < top) return 2 * Math.sqrt(Math.max(1, d) / acc);
-  return t + top / acc; // optrekken en remmen kosten samen ~ v/a extra
+  return t;
 }
+// Al het materieel dat op deze lijn kan rijden: het traagste bepaalt de kortste rijtijd
+export const lijnTypen = l => [...new Set([l.typeId, ...(l.mix || []).filter(m => m.n > 0).map(m => m.id), l.altTypeId].filter(id => id && TYPE[id]))];
+// kortste rijtijd per stuk (halte j-1 naar j in de volgorde van de lijn) en kortste stop, voor een of meer soorten materieel
+export function minima(lijn, typen = lijnTypen(lijn)) {
+  const n = lijn.haltes.length, L = lijn.cum[lijn.cum.length - 1], factor = lijn.route.lengte && L ? lijn.route.lengte / L : 1;
+  const vlucht = lijn.modus === 'vlucht', profiel = vlucht ? null : baanProfiel(lijn, factor) || wegProfiel(lijn, factor), mod = MODI[lijn.modus];
+  const km = lijn._kmRoute || lijn.km, rij = new Array(n).fill(0); let stop = 0;
+  for (const id of typen.length ? typen : ['citealle']) {
+    const type = TYPE[id] || TYPE.citealle;
+    stop = Math.max(stop, Math.round(mod.halteTijd * haltetijdFactor(id)));
+    const p = profiel || [{ van: 0, tot: Infinity, v: type.vmax * (['bus', 'belbus'].includes(lijn.modus) ? 0.55 : lijn.modus === 'tram' ? 0.6 : vlucht ? 0.8 : 0.9) }];
+    for (let j = 1; j < n; j++) {
+      const a = km[j - 1] * factor, b = km[j] * factor;
+      rij[j] = Math.max(rij[j], Math.max(15, vlucht ? (b - a) / (type.vmax / 3.6 * 0.8) + 20 * 60 : kortsteRijtijd(p, a, b, type))); // vliegen: taxiën, opstijgen en naderen ~20 min
+    }
+  }
+  return { rij, stop };
+}
+export const MARGE = 1.07; // speling in een automatisch gemaakt schema, zoals in een echte dienstregeling
+// rijtijd zoals het spel die tot en met versie 1.128 na het laden uitrekende: alleen om een oud spel zijn tijden te laten houden
+function oudeRijtijd(lijn, factor, j, type) {
+  const d = (lijn.km[j] - lijn.km[j - 1]) * factor, a = lijn.km[j - 1] * factor, b = lijn.km[j] * factor, acc = type.acc || 0.5, prof = wegProfiel(lijn, factor);
+  if (lijn.modus === 'vlucht') return (d / (type.vmax / 3.6 * 0.8) + 20 * 60) * MARGE;
+  if (!prof) { const v = type.vmax / 3.6 * (['bus', 'belbus'].includes(lijn.modus) ? 0.55 : lijn.modus === 'tram' ? 0.6 : 0.8), e = Math.min(v, Math.sqrt(Math.max(1, d) * acc)); return (d / Math.max(2, e) + e / acc) * MARGE; }
+  let t = 0, top = 0;
+  for (const p of prof) { const l = Math.min(b, p.tot) - Math.max(a, p.van); if (l <= 0) continue; const v = Math.min(type.vmax * 0.97, p.v) / 3.6; t += l / v; top = Math.max(top, v); }
+  if (!top) return d / (type.vmax * 0.97 / 3.6) * MARGE;
+  return (Math.sqrt(Math.max(1, d) * acc) < top ? 2 * Math.sqrt(Math.max(1, d) / acc) : t + top / acc) * MARGE;
+}
+// Het ritschema ligt vast (lijn.schema): per stuk de rijtijd (s) en de normale stop. Ander materieel, een nieuwe versie of
+// opnieuw laden verandert daar niets aan; alleen jij verandert het. rij: 'r:van>naar' -> [seconden, meters]
+const stukSleutel = (lijn, r, i) => { const n = lijn.haltes.length, h = k => lijn.haltes[r ? n - 1 - k : k].naam; return `${r}:${h(i - 1)}>${h(i)}`; };
+export const isBus = l => ['bus', 'hov', 'belbus'].includes(l.modus);
 
 // rijtijden per halte (sec), km per halte langs de route en de vertrektijden
 export function herbereken(lijn) {
@@ -179,42 +220,51 @@ export function herbereken(lijn) {
     return cum[beste];
   });
   lijn.cum = cum;
-  const v = type.vmax / 3.6 * (lijn.modus === 'bus' || lijn.modus === 'belbus' ? 0.55 : lijn.modus === 'tram' ? 0.6 : 0.8);
-  const vlucht = lijn.modus === 'vlucht';
-  const extraHalte = lijn.modus === 'bus' && lijn.chauffeurControle ? 5 : 0;
-  lijn._halteTijd = Math.round(mod.halteTijd * haltetijdFactor(lijn.typeId)); // meer deuren: sneller in- en uitstappen
-  const profiel = baanProfiel(lijn, factor) || wegProfiel(lijn, factor);
-  lijn.t = [0];
-  for (let i = 1; i < lijn.haltes.length; i++) {
-    const d = (lijn.km[i] - lijn.km[i - 1]) * factor;
-    let rij;
-    if (profiel) rij = rijtijdProfiel(profiel, lijn.km[i - 1] * factor, lijn.km[i] * factor, type);
-    else {
-      const vEff = Math.min(v, Math.sqrt(Math.max(1, d) * type.acc)); // korte stukken halen de topsnelheid niet
-      rij = vlucht ? d / v + 20 * 60 : d / Math.max(2, vEff) + vEff / type.acc; // vliegen: taxiën, opstijgen en naderen ~20 min
-    }
-    lijn.t.push(lijn.t[i - 1] + rij * 1.07 + (i < lijn.haltes.length - 1 ? lijn._halteTijd + extraHalte : 0));
+  const extraHalte = lijn.modus === 'bus' && lijn.chauffeurControle ? 5 : 0, n = lijn.haltes.length;
+  const oud = !!lijn._oud; delete lijn._oud; // spel van vóór het vaste schema: zijn tijden overnemen zoals ze waren
+  lijn._kmRoute = lijn.km;
+  if (lijn.echt?.km && lijn.echt.km.length === n) lijn.km = lijn.echt.km;
+  // haltes erbij of eraf: extra wachttijden horen bij de halte, niet bij het volgnummer
+  const namen = lijn.haltes.map(x => x.naam);
+  if (lijn._hn && lijn.halteWacht && lijn._hn.join('|') !== namen.join('|')) {
+    const o = lijn._hn, uit = {};
+    for (const [k, m] of Object.entries(lijn.halteWacht)) { const [r, i] = k.split(':').map(Number), q = namen.indexOf(o[r ? o.length - 1 - i : i]); if (q >= 0) uit[`${r}:${r ? n - 1 - q : q}`] = m; }
+    lijn.halteWacht = uit;
   }
-  if (lijn.echt) {
-    // bestaande lijn uit de echte dienstregeling: echte rijtijden en vertrektijden
-    if (lijn.echt.km && lijn.echt.km.length === lijn.haltes.length) lijn.km = lijn.echt.km;
-    if (lijn.echt.t && lijn.echt.t.length === lijn.haltes.length) lijn.t = lijn.echt.t;
-  }
-  // per richting r in rijvolgorde: tr[r][i] = vertrek bij halte i (zonder extra wachten), trMin[r][i] = vroegst mogelijke aankomst.
-  // Extra wachttijd (halteWacht) en gewenste aankomsttijden (aankomstWens, s na vertrek bij de eerste halte):
-  // later aankomen = rustiger rijden; eerst langer wachten eet die marge op tot de maximale snelheid.
-  const n = lijn.t.length, dw = lijn.halteWacht || {}, wens = lijn.aankomstWens || {};
-  const h = lijn._halteTijd + extraHalte;
-  lijn.tr = [[0], [0]]; lijn.trMin = [[0], [0]];
+  lijn._hn = namen;
+  const min = lijn._minima = minima(lijn), echtT = lijn.echt?.t?.length === n ? lijn.echt.t : null;
+  if (echtT && !lijn.typ0) lijn.typ0 = lijn.typeId;
+  const schema = lijn.schema, vast = lijn.id && !lijn.ai && !echtT; // concepten en proefberekeningen (zonder id) leggen niets vast
+  const stopT = schema?.h ?? (echtT ? minima(lijn, [lijn.typ0]).stop : oud ? Math.round(mod.halteTijd * haltetijdFactor(lijn.typeId)) : min.stop);
+  lijn._halteTijd = stopT;
+  const h = stopT + extraHalte;
+  // de echte dienstregeling bewijst wat het materieel kan: rijdt die sneller dan onze berekening, dan geldt dat als ijking
+  const ijk = new Array(n).fill(1);
+  if (echtT) { const m0 = minima(lijn, [lijn.typ0]).rij; for (let j = 1; j < n; j++) ijk[j] = Math.min(1, Math.max(15, echtT[j] - echtT[j - 1] - (j < n - 1 ? h : 0)) / m0[j]); }
+  const factorT = TYPE[lijn.typeId] ? type : TYPE.citealle, dw = lijn.halteWacht || {}, wens = lijn.aankomstWens || null;
+  // per richting r in rijvolgorde: tr[r][i] = vertrek bij halte i (zonder extra wachten), trMin[r][i] = vroegst mogelijke aankomst,
+  // _min[r][i] = kortste rijtijd van halte i-1 naar i
+  lijn.tr = [[0], [0]]; lijn.trMin = [[0], [0]]; lijn._min = [[0], [0]];
+  const nieuwRij = {};
   for (let r = 0; r < 2; r++) for (let i = 1; i < n; i++) {
-    const j = r ? n - i : i; // stuk in de oorspronkelijke volgorde: van j-1 naar j
-    const rit = Math.max(15, lijn.t[j] - lijn.t[j - 1] - (j < n - 1 ? h : 0));
-    const weg = lijn.tr[r][i - 1] + (dw[`${r}:${i - 1}`] || 0) * 60;
-    const vroegst = weg + rit, w = wens[`${r}:${i}`];
-    const aan = w != null ? Math.max(vroegst, Math.min(w, vroegst + 30 * 60)) : vroegst;
-    lijn.trMin[r].push(vroegst);
-    lijn.tr[r].push(aan + (i < n - 1 ? h : 0));
+    const j = r ? n - i : i, m = min.rij[j] * ijk[j], meter = Math.round((lijn._kmRoute[j] - lijn._kmRoute[j - 1]) * factor), k = stukSleutel(lijn, r, i);
+    let rit = echtT ? Math.max(15, echtT[j] - echtT[j - 1] - (j < n - 1 ? h : 0)) : oud ? Math.max(15, oudeRijtijd(lijn, factor, j, factorT)) : m * MARGE;
+    const q = schema?.rij?.[k];
+    // een andere, langere route tussen deze haltes (omleiding, of de bus volgt nu pas de echte weg): dan geldt de oude tijd niet meer
+    if (q && !(q[0] < m && q[1] > 0 && meter > q[1] * 1.05 + 100)) rit = q[0];
+    const weg = lijn.tr[r][i - 1] + (dw[`${r}:${i - 1}`] || 0) * 60, w = wens?.[`${r}:${i}`];
+    if (w != null) rit = Math.max(rit, Math.min(w - weg, rit + 30 * 60));
+    if (vast || q || w != null) nieuwRij[k] = [Math.round(rit * 10) / 10, meter];
+    lijn._min[r].push(m); lijn.trMin[r].push(weg + m);
+    lijn.tr[r].push(weg + (nieuwRij[k]?.[0] ?? rit) + (i < n - 1 ? h : 0));
   }
+  if (lijn.id && !lijn.ai) {
+    if (vast) lijn.schema = { h: stopT, rij: nieuwRij };
+    else if (schema || Object.keys(nieuwRij).length) lijn.schema = { ...(schema?.h != null ? { h: schema.h } : {}), rij: nieuwRij };
+    delete lijn.aankomstWens;
+  }
+  lijn.t = lijn.tr[0]; if (echtT) lijn.t = echtT;
+  lijn._th = [0, 1].map(r => standaardTijdhaltes(lijn, r));
   const t0 = lijn.tr[0], t1 = lijn.tr[1];
   lijn.duur = Math.max(60, t0[n - 1], t1[n - 1]);
   lijn.lengteKm = (lijn.route.lengte || cum[cum.length - 1]) / 1000;
@@ -249,6 +299,105 @@ export function ritTijden(lijn, r) {
   const h = (lijn._halteTijd || 0) + (lijn.modus === 'bus' && lijn.chauffeurControle ? 5 : 0);
   return Array.from({ length: n }, (_, i) => ({ aan: i ? (t[i] - (i < n - 1 ? h : 0)) / 60 : null, weg: i < n - 1 ? t[i] / 60 + (dw[`${r}:${i}`] || lijn.dw?.[i] || 0) : null, min: t[i] / 60 }));
 }
+// Welke stukken zijn te krap voor het materieel (huidig of `typen`)? [{ r, i, van, naar, nu, nodig, stop }] in seconden
+export function teKrap(lijn, typen = null) {
+  const n = lijn.haltes.length, uit = []; if (lijn.ai || !lijn._min || n < 2) return uit;
+  const m = typen ? minima(lijn, typen) : lijn._minima, tt = [0, 1].map(r => ritTijden(lijn, r)), naam = (r, i) => lijn.haltes[r ? n - 1 - i : i].naam;
+  for (let r = 0; r < ritRichtingen(lijn); r++) for (let i = 1; i < n; i++) {
+    const j = r ? n - i : i, nodig = m.rij[j] * (lijn._min[r][i] / lijn._minima.rij[j]), nu = (tt[r][i].aan - tt[r][i - 1].weg) * 60;
+    if (nu < nodig - 1) uit.push({ r, i, van: naam(r, i - 1), naar: naam(r, i), nu, nodig });
+    if (i < n - 1) { const st = (tt[r][i].weg - tt[r][i].aan) * 60; if (st < m.stop - 1) uit.push({ r, i, van: naam(r, i), naar: naam(r, i), nu: st, nodig: m.stop, stop: true }); }
+  }
+  return uit;
+}
+// Rijtijden aanpassen aan het materieel (alleen op verzoek): de te krappe stukken ruimer, of alles op kortste tijd + marge
+export function pasRijtijdenAan(lijn, typen = null, alles = false) {
+  const m = typen ? minima(lijn, typen) : lijn._minima, n = lijn.haltes.length, tt = [0, 1].map(r => ritTijden(lijn, r)), rij = { ...(lijn.schema?.rij || {}) };
+  const meter = j => { const L = lijn.cum[lijn.cum.length - 1], f = lijn.route.lengte && L ? lijn.route.lengte / L : 1; return Math.round((lijn._kmRoute[j] - lijn._kmRoute[j - 1]) * f); };
+  for (let r = 0; r < 2; r++) for (let i = 1; i < n; i++) {
+    const j = r ? n - i : i, nodig = m.rij[j] * (lijn._min[r][i] / lijn._minima.rij[j]), nu = (tt[r][i].aan - tt[r][i - 1].weg) * 60;
+    if (alles || nu < nodig - 1) rij[stukSleutel(lijn, r, i)] = [Math.ceil(nodig * MARGE / 5) * 5, meter(j)];
+  }
+  const h = lijn.schema?.h ?? lijn._halteTijd;
+  lijn.schema = { h: alles ? m.stop : Math.max(h, m.stop), rij };
+  if (alles && isBus(lijn)) for (let r = 0; r < 2; r++) for (let i = 1; i < n - 1; i++) if (isTijdhalte(lijn, r, i) && !lijn.halteWacht?.[`${r}:${i}`]) (lijn.halteWacht ||= {})[`${r}:${i}`] = 1;
+  herbereken(lijn);
+}
+// aankomst bij halte i zetten (s na vertrek bij de eerste halte); geeft 'kort' als dat sneller is dan het voertuig kan
+export function zetAankomst(lijn, r, i, aan) {
+  const weg = ritTijden(lijn, r)[i - 1].weg * 60, min = lijn._min[r][i], k = stukSleutel(lijn, r, i);
+  let rit = aan - weg; const kort = rit <= min - 60;
+  if (kort) return 'kort';
+  const lang = rit > min + 30 * 60; rit = Math.min(Math.max(rit, min), min + 30 * 60);
+  const j = r ? lijn.haltes.length - i : i, L = lijn.cum[lijn.cum.length - 1], f = lijn.route.lengte && L ? lijn.route.lengte / L : 1;
+  lijn.schema = { ...(lijn.schema || {}), rij: { ...(lijn.schema?.rij || {}), [k]: [Math.ceil(rit * 10) / 10, Math.round((lijn._kmRoute[j] - lijn._kmRoute[j - 1]) * f)] } };
+  return lang ? 'lang' : 'ok';
+}
+
+// ---------------------------------------------------------------- tijdhaltes en hoe een rit echt verloopt
+// Een bus rijdt onderweg soms iets voor of achter. Bij een tijdhalte wacht hij tot de vertrektijd. Standaard: ongeveer elke
+// 12 minuten, liefst bij een station of in een centrum. Per halte aan of uit te zetten (lijn.tijdhalte['r:halte']).
+function standaardTijdhaltes(lijn, r) {
+  const n = lijn.haltes.length, uit = new Set([0]); if (!isBus(lijn) || lijn.ai) return uit;
+  const t = lijn.tr[r], naam = i => lijn.haltes[r ? n - 1 - i : i].naam; let vorig = 0;
+  while (true) {
+    let b = -1, bs = Infinity;
+    for (let i = vorig + 1; i < n - 1; i++) { const d = (t[i] - t[vorig]) / 60; if (d < 7 || (t[n - 1] - t[i]) / 60 < 4) continue; const sc = Math.abs(d - 12) - (/station|centrum|plein|busstat/i.test(naam(i)) ? 5 : 0); if (d <= 17 || b < 0) { if (sc < bs) { bs = sc; b = i; } } }
+    if (b < 0) return uit;
+    uit.add(b); vorig = b;
+  }
+}
+export function isTijdhalte(lijn, r, i) {
+  if (!i) return true; if (!isBus(lijn)) return false;
+  const n = lijn.haltes.length, k = lijn.tijdhalte?.[`${r}:${lijn.haltes[r ? n - 1 - i : i].naam}`];
+  return k ?? !!lijn._th?.[r]?.has(i);
+}
+const strooi = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); h ^= h >>> 16; return (h >>> 0) / 4294967296; }; };
+// het schema van een rit in seconden na het vertrek: { aan, weg } per halte in rijvolgorde
+export function ritPlan(lijn, r) {
+  const t = lijn.tr?.[r] || lijn.t, c = lijn._plan?.[r]; if (c && c.t === t) return c;
+  const n = t.length, halte = lijn._halteTijd ?? MODI[lijn.modus]?.halteTijd ?? 30, uit = { t, aan: [0], weg: [], holds: null };
+  for (let i = 0; i < n; i++) { if (i) uit.aan.push(Math.max(uit.weg[i - 1], t[i] - (i < n - 1 ? halte + (lijn.modus === 'bus' && lijn.chauffeurControle ? 5 : 0) : 0))); uit.weg.push(i < n - 1 ? Math.max(uit.aan[i], t[i] + (lijn.halteWacht?.[`${r}:${i}`] || lijn.dw?.[i] || 0) * 60) : uit.aan[i]); }
+  (lijn._plan ||= [])[r] = uit; return uit;
+}
+// Hoe de rit echt loopt. Normaal precies het schema. Uitzonderingen: een trein die op enkelspoor op een tegentrein wacht
+// (stops uit de spoorplanner: {i, f, w, h}) en daarna met de speling in het schema inloopt, en een bus in het verkeer.
+export function ritLoop(lijn, r, v, stops = lijn._ritWacht?.get(`${r}:${v}`)) {
+  const P = ritPlan(lijn, r), bus = isBus(lijn) && !lijn.ai && lijn.id && lijn._min;
+  if (!stops?.length && !bus) return P;
+  const n = P.aan.length, sl = bus ? `${r}:${v}:${dagNu}` : null;
+  if (bus) { if (lijn._loopVan !== P.t) { lijn._loop = new Map(); lijn._loopVan = P.t; } const c = lijn._loop.get(sl); if (c) return c; if (lijn._loop.size > 400) lijn._loop.clear(); }
+  const min = lijn._min?.[r], uit = { t: P.t, aan: [0], weg: [P.weg[0]], holds: [null] }, bij = i => stops?.find(q => q.h === i)?.w || 0;
+  uit.weg[0] += bij(0);
+  if (bus) {
+    const rnd = strooi(`${lijn.id}|${sl}`), druk = isSpits(dagNu, v) ? 0.07 : 0.01, laat = Math.min(240, ((MODI[lijn.modus].keer || 4) - 1.5) * 60), stop = P.weg[1] != null ? lijn._halteTijd : 0;
+    for (let i = 1; i < n; i++) {
+      const plan = P.aan[i] - P.weg[i - 1], af = uit.weg[i - 1] - P.weg[i - 1]; // af: zoveel later (of eerder) dan gepland
+      let rit = plan * (1 + druk + (rnd() - 0.5) * 0.3) - (af > 0 ? Math.min(af * 0.3, plan * 0.15) : 0);
+      rit = Math.max(Math.min(plan, min[i]), rit);
+      const aan = Math.max(uit.weg[i - 1] + Math.min(plan, min[i]), Math.min(P.aan[i] + laat, Math.max(P.aan[i] - 150, uit.weg[i - 1] + rit)));
+      uit.aan.push(aan); uit.holds.push(null);
+      const q = rnd(), instap = q < 0.3 ? 3 : stop * (0.5 + q * 0.7); // niemand aan de halte: rijdt door
+      uit.weg.push(i === n - 1 ? aan : isTijdhalte(lijn, r, i) ? Math.max(P.weg[i], aan + instap) : aan + instap);
+    }
+    lijn._loop.set(sl, uit); return uit;
+  }
+  for (let i = 1; i < n; i++) {
+    const plan = P.aan[i] - P.weg[i - 1], m = Math.min(plan, min?.[i] ?? plan), H = [];
+    let t = uit.weg[i - 1], f = 0; const tempo = () => Math.max(m, (P.aan[i] - t) / (1 - f || 1));
+    for (const q of stops.filter(q => q.h < 0 && q.i === i - 1).sort((a, b) => a.f - b.f)) { t += (q.f - f) * tempo(); f = q.f; H.push({ f, van: t, tot: t + q.w }); t += q.w; }
+    uit.aan.push(t + (1 - f) * tempo()); uit.holds.push(H.length ? H : null);
+    uit.weg.push(i === n - 1 ? uit.aan[i] : Math.max(P.weg[i], uit.aan[i] + lijn._halteTijd) + bij(i));
+  }
+  return uit;
+}
+// tijd (s na vertrek) waarop de rit op fractie f van het stuk van halte i naar i+1 is
+export function loopTijd(L, i, f) {
+  let t = L.weg[i], f0 = 0;
+  for (const q of L.holds?.[i + 1] || []) { if (f <= q.f + 1e-9) return t + (q.van - t) * (f - f0) / Math.max(1e-9, q.f - f0); t = q.tot; f0 = q.f; }
+  return t + (L.aan[i + 1] - t) * (f - f0) / Math.max(1e-9, 1 - f0);
+}
+
 // eerste rit in het ritme zetten (minuten na middernacht). Heen: het anker mag tot 6 uur na middernacht liggen, zodat
 // ook elke 1,5 of 2 uur het juiste uur gekozen kan worden; de terugrichting blijft staan.
 export function zetEersteRit(lijn, r, v) {
@@ -344,27 +493,26 @@ export function puntOp(lijn, s) { // lijn: alles met .cum en .route.pts (ook een
 // positie van één rit (richting r, vertrek v in minuten) op tijd tm; null als de rit niet rijdt
 export function ritPositie(lijn, r, v, tm, zonderStops = false) {
   if (v > tm) return null;
-  const verstreken = (tm - v) * 60;
-  const t = lijn.tr?.[r] || lijn.t, n = t.length;
-  // vaste wachttijden uit de spoorplanner (kruisen op enkelspoor, achter een voorganger aan): de trein staat op
-  // plek-tijd q.t stil gedurende q.w seconden; daarna rijdt hij volgens de dienstregeling verder (zoveel later)
+  const t = lijn.tr?.[r] || lijn.t, n = t.length, el = (tm - v) * 60;
   if (lijn._kruis?.mislukte?.length && lijn._kruis.mislukte.includes(`${r}:${v}`)) return null; // geen pad: rijdt niet
-  const w = lijn._ritWacht?.get(`${r}:${v}`);
-  let el = verstreken;
-  if (w) for (const q of w) { if (el <= q.t) break; if (el < q.t + q.w) { el = q.t; break; } el -= q.w; }
-  if (el > t[n - 1]) return null;
   if (zonderStops) { // lege rit: gelijkmatig door, niet stilstaan bij haltes
+    if (el > t[n - 1]) return null;
     const s = el / t[n - 1] * (n - 1), i = Math.min(n - 2, Math.floor(s));
     return ritPlek(lijn, r, i, s - i, v);
   }
+  const L = ritLoop(lijn, r, v);
+  if (el > L.aan[n - 1]) return null;
   let i = 0;
-  while (i < n - 2 && t[i + 1] <= el) i++;
-  const halte = lijn._halteTijd ?? MODI[lijn.modus].halteTijd;
-  // extra wachttijd bij de halte waar dit stuk begint: eerst blijven staan
-  const extra = (lijn.halteWacht?.[`${r}:${i}`] || lijn.dw?.[i] || 0) * 60;
-  const begin = t[i] + extra, eind = t[i + 1] - (i + 1 < n - 1 ? halte : 0);
-  const f = Math.max(0, Math.min(1, (el - begin) / Math.max(1, eind - begin)));
-  return ritPlek(lijn, r, i, f, v);
+  while (i < n - 1 && L.aan[i + 1] <= el) i++;
+  if (i === n - 1) return ritPlek(lijn, r, n - 2, 1, v);
+  if (el <= L.weg[i]) return i ? ritPlek(lijn, r, i - 1, 1, v) : ritPlek(lijn, r, 0, 0, v); // staat bij halte i
+  let van = L.weg[i], f0 = 0;
+  for (const q of L.holds?.[i + 1] || []) {
+    if (el < q.van) return ritPlek(lijn, r, i, f0 + (q.f - f0) * (el - van) / Math.max(1e-6, q.van - van), v);
+    if (el <= q.tot) return Object.assign(ritPlek(lijn, r, i, q.f, v), { staat: true });
+    van = q.tot; f0 = q.f;
+  }
+  return ritPlek(lijn, r, i, Math.min(1, f0 + (1 - f0) * (el - van) / Math.max(1e-6, L.aan[i + 1] - van)), v);
 }
 // plek tussen halte i en i+1 (in rijvolgorde van richting r), fractie f
 export function ritPlek(lijn, r, i, f, v) {

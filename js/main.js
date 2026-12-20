@@ -892,9 +892,9 @@ function groepIndex() {
 // omloop opnieuw als een dienstregeling, route of actief-status van een lijn in de groep veranderd is
 function omloopVan(g, lijnen) {
   const c = omlopen.get(g);
-  if (c && c.lijnen.length === lijnen.length && c.lijnen.every((l, i) => l === lijnen[i] && c.v[i] === l.vertrek && c.a[i] === l.actief && c.t[i] === (l.tr || l.t) && c.w[i] === l._ritWacht && c.k[i] === l._kruis)) return c.om;
+  if (c && c.lijnen.length === lijnen.length && c.lijnen.every((l, i) => l === lijnen[i] && c.v[i] === l.vertrek && c.a[i] === l.actief && c.t[i] === (l.tr || l.t) && c.w[i] === l._ritWacht && c.k[i] === l._kruis) && (c.dag === spel.dag || !c.bus)) return c.om;
   const om = maakOmloop(lijnen); om.id = g; for (const x of om.voertuigen) x.pool = g;
-  omlopen.set(g, { lijnen: [...lijnen], v: lijnen.map(l => l.vertrek), a: lijnen.map(l => l.actief), t: lijnen.map(l => l.tr || l.t), w: lijnen.map(l => l._ritWacht), k: lijnen.map(l => l._kruis), om });
+  omlopen.set(g, { lijnen: [...lijnen], v: lijnen.map(l => l.vertrek), a: lijnen.map(l => l.actief), t: lijnen.map(l => l.tr || l.t), w: lijnen.map(l => l._ritWacht), k: lijnen.map(l => l._kruis), dag: spel.dag, bus: lijnen.some(l => !l.ai && S.isBus(l)), om });
   for (const l of lijnen) l._omloopN = om.voertuigen.length;
   return om;
 }
@@ -1308,7 +1308,7 @@ function dagVoorbij() {
     spel.lening_rente = leningRente(); gebouwenMaand(); S.maandAfsluiten(spel);
     const m = spel.historie[spel.historie.length - 1];
     melding(`Maand afgesloten: resultaat ${S.euro(m.resultaat)}, ${Math.round(m.reizigers).toLocaleString('nl-NL')} reizigers.`, 6000);
-    if (spel.dag % 360 === 0) { spel.jaar++; zetJaar(spel.jaar); zetKlassePrijzen(spel.klassePrijs); for (const l of spel.lijnen) l._eff = null; if (spel.jaar === 1956) melding('1956: de 3e klas is afgeschaft. De oude 2e klas heet nu 1e klas, de oude 3e klas is de nieuwe 2e klas.', 12000); jaarBijwerken(); melding(`Gelukkig nieuwjaar: het is nu ${spel.jaar}.`); }
+    if (spel.dag % 360 === 0) { spel.jaar++; zetJaar(spel.jaar); S.zetBaanJaar(spel.jaar); zetKlassePrijzen(spel.klassePrijs); for (const l of spel.lijnen) l._eff = null; if (spel.jaar === 1956) melding('1956: de 3e klas is afgeschaft. De oude 2e klas heet nu 1e klas, de oude 3e klas is de nieuwe 2e klas.', 12000); jaarBijwerken(); melding(`Gelukkig nieuwjaar: het is nu ${spel.jaar}.`); }
   }
   // reputatie volgt uitval en bezetting
   const uitval = spel.lijnen.filter(l => l.actief && S.beschikbaarVoor(spel, l) < l.nodig).length;
@@ -1889,24 +1889,23 @@ const PANELEN = {
     // tijden: aankomst = vertrek + t[i]; vertrek bij de halte = aankomst + extra wachttijd
     const rr = ritReizigers(spel, l, r, v.vertrek, typeId, ctx());
     // huidig stuk: na vertrek bij halte i en voor aankomst bij i+1
-    // vaste wachttijden uit de spoorplanner (minuten opgeteld tot dienstregelingstijd s, in seconden)
-    const pw = l._ritWacht?.get(`${r}:${v.vertrek}`) || [], vóór = sec => pw.reduce((a, q) => a + (q.t < sec - 0.5 ? q.w : 0), 0) / 60;
+    // plan = het schema; loop = hoe deze rit echt rijdt (wachten op een tegentrein, bus in het verkeer)
+    const plan = S.ritPlan(l, r), loop = S.ritLoop(l, r, v.vertrek);
     let seg = -1;
-    for (let i = 0; i < n - 1; i++) if (v.vertrek + t[i] / 60 + extra(i) + vóór(t[i] + extra(i) * 60 + 1) <= nu) seg = i;
-    const klaar = nu > v.vertrek + t[n - 1] / 60 + vóór(Infinity);
+    for (let i = 0; i < n - 1; i++) if (v.vertrek + loop.weg[i] / 60 <= nu) seg = i;
+    const klaar = nu > v.vertrek + loop.aan[n - 1] / 60;
     const nuAan = !v.wacht && seg >= 0 && !klaar ? rr.segmenten[seg] : null;
-    const hT = MODI[l.modus].halteTijd;
     const oud = l._vorigeTr?.[r];
     const rijen = volgorde.map((h, i) => {
-      const verblijf = i > 0 && i < n - 1 ? hT : 0;
-      const aan = v.vertrek + (t[i] - verblijf) / 60 + vóór(t[i] - verblijf), weg = v.vertrek + t[i] / 60 + extra(i) + vóór(t[i] + extra(i) * 60 + 1);
-      const voorbij = weg < nu, hier = aan <= nu && nu <= weg + 0.5;
-      const kruisW = Math.round(vóór(t[i] + extra(i) * 60 + 1) - vóór(t[i] - verblijf)), planVoor = vóór(t[i] - verblijf);
+      const aan = v.vertrek + plan.aan[i] / 60, weg = v.vertrek + plan.weg[i] / 60, echtAan = v.vertrek + loop.aan[i] / 60, echtWeg = v.vertrek + loop.weg[i] / 60;
+      const voorbij = echtWeg < nu, hier = echtAan <= nu && nu <= echtWeg + 0.5;
+      const kruisW = !S.isBus(l) ? Math.round((l._ritWacht?.get(`${r}:${v.vertrek}`) || []).reduce((a, q) => a + ((q.h >= 0 ? q.h === i : q.i === i) ? q.w : 0), 0) / 60) : 0;
+      const af = (p, e) => { const d = Math.floor(e + 1e-6) - Math.floor(p + 1e-6); return d ? ` <span class="klein" style="color:${d > 0 ? 'var(--rood)' : 'var(--groen)'}" title="echt: ${S.klok(e)}">${d > 0 ? '+' : '−'}${Math.abs(d)}</span>` : ''; };
       const hr = rr.haltes[i];
-      const traag = eigen && i && l.trMin ? Math.round((t[i] - verblijf - l.trMin[r][i]) / 60) : 0;
+      const traag = eigen && i && l._min ? Math.floor((plan.aan[i] - plan.weg[i - 1] - l._min[r][i] * S.MARGE) / 60) : 0;
       const delta = oud && oud[i] != null ? Math.round((t[i] - oud[i]) / 60) : 0;
-      const aanVeld = !i ? '' : eigen ? `<input type="time" value="${S.klok(Math.round(aan - planVoor))}" data-wijzig="aankomst" data-id="${l.id}" data-k="${r}:${i}" data-dep="${v.vertrek}" title="gewenste aankomst; later = rustiger rijden" style="width:5.6em">` : S.klok(Math.round(aan));
-      return `<tr class="${voorbij ? 'voorbij' : ''}${hier ? ' hier' : ''}"><td>${esc(h.naam)}${traag > 0 ? ` <span class="chip" title="rijdt rustiger dan het maximum">+${traag}′ rustig</span>` : ''}${kruisW > 0 ? ` <span class="chip" title="vaste wachttijd uit het spoorplan: een tegentrein op enkelspoor of een voorganger">+${kruisW}′ kruisen</span>` : ''}${delta ? ` <span class="chip let" title="verschil door je laatste wijziging">${delta > 0 ? '+' : ''}${delta}′</span>` : ''}</td><td class="getal">${aanVeld}</td><td class="getal">${i < n - 1 ? S.klok(Math.round(weg)) : ''}</td>
+      const aanVeld = !i ? '' : eigen ? `<input type="time" value="${S.klok(aan)}" data-wijzig="aankomst" data-id="${l.id}" data-k="${r}:${i}" data-dep="${v.vertrek}" title="gewenste aankomst; later = rustiger rijden" style="width:5.6em">` : S.klok(aan);
+      return `<tr class="${voorbij ? 'voorbij' : ''}${hier ? ' hier' : ''}"><td>${esc(h.naam)}${traag > 0 ? ` <span class="chip" title="rijdt rustiger dan het maximum">+${traag}′ rustig</span>` : ''}${kruisW > 0 ? ` <span class="chip" title="wacht op een tegentrein op enkelspoor">+${kruisW}′ kruisen</span>` : ''}${delta ? ` <span class="chip let" title="verschil door je laatste wijziging">${delta > 0 ? '+' : ''}${delta}′</span>` : ''}</td><td class="getal">${aanVeld}${i ? af(aan, echtAan) : ''}</td><td class="getal">${i < n - 1 ? S.klok(weg) + af(weg, echtWeg) : ''}${i && i < n - 1 && S.isTijdhalte(l, r, i) ? ' <span class="chip" title="tijdhalte: de bus vertrekt hier niet te vroeg">⏱</span>' : ''}</td>
         <td class="getal klein">${hr.in ? '+' + hr.in : ''}${hr.uit ? ' −' + hr.uit : ''}${hr.achter ? ` <b style="color:var(--rood)" title="achtergebleven: voertuig vol">⚠${hr.achter}</b>` : ''}</td>
         <td>${eigen ? `<input type="number" min="0" max="15" value="${extra(i)}" data-wijzig="halte-wacht" data-id="${l.id}" data-k="${wachtKey(i)}" title="extra minuten wachten" style="width:3.4em">` : (i < n - 1 ? `<button class="knop klein" data-actie="rit-wacht" data-i="${i}">langer wachten</button>` : '')}</td></tr>`;
     }).join('');
@@ -1924,7 +1923,7 @@ const PANELEN = {
       ${v.omloop ? `<p class="klein">Voertuig #${v.omloop.nr} (${l._omloopN || '?'} in de pool van ${esc(eigenaar)} met dit materieel) · vandaag ${v.omloop.ritten.filter(x => !x.leeg).length} ritten${v.omloop.ritten.some(x => x.leeg) ? ` (+ ${v.omloop.ritten.filter(x => x.leeg).length} leeg)` : ''}${new Set(v.omloop.ritten.map(x => x.l.lijnId || x.l.id)).size > 1 ? ` op ${new Set(v.omloop.ritten.map(x => x.l.lijnId || x.l.id)).size} lijnen` : ''}: ${v.omloop.ritten.slice(0, 8).map(x => `${x.leeg ? '<i>leeg</i> ' : ''}${S.klok(x.dep)}${x.l.nr && x.l.nr !== l.nr ? ` (${esc(x.l.nr)})` : ''}`).join(', ')}${v.omloop.ritten.length > 8 ? ' …' : ''}</p>` : ''}
       <div class="rij"><button class="knop" data-actie="sel-lijn">☰ Toon lijn</button>${v.omloop ? `<button class="knop ${isVolg(v.omloop) ? 'hoofd' : ''}" data-actie="volg">${isVolg(v.omloop) ? '◉ Stop volgen' : '◎ Volg'}</button>` : ''}</div>
       ${planningBlok(v)}
-      <p>${v.wacht ? (v.klaarVandaag ? 'Laatste rit' : 'Volgende rit') : 'Deze rit'}: vertrek <b>${S.klok(v.vertrek)}</b> uit ${esc(volgorde[0].naam)}, aankomst <b>${S.klok(Math.round(v.vertrek + t[n - 1] / 60))}</b> in ${esc(volgorde[n - 1].naam)}.</p>
+      <p>${v.wacht ? (v.klaarVandaag ? 'Laatste rit' : 'Volgende rit') : 'Deze rit'}: vertrek <b>${S.klok(v.vertrek)}</b> uit ${esc(volgorde[0].naam)}, aankomst <b>${S.klok(v.vertrek + plan.aan[n - 1] / 60)}</b> in ${esc(volgorde[n - 1].naam)}.</p>
       <table class="tabel rittabel"><tr><th>Halte</th><th class="getal">aan</th><th class="getal">vertrek</th><th class="getal" title="instappers + / uitstappers −">in/uit</th><th>${eigen ? 'extra wachten (min)' : ''}</th></tr>${rijen}</table>
       ${reizigersBlok(rr, nuAan, v)}
       <h3>Hoe vaak</h3>
@@ -1986,7 +1985,7 @@ const PANELEN = {
       <div class="raster2"><label class="veld">Lijnnummer<input value="${esc(l.nr)}" maxlength="12" data-wijzig="lijn-nr" data-id="${l.id}" style="width:6em"></label>
         <label class="veld">Naam<input value="${esc(l.naam || '')}" maxlength="80" placeholder="${esc(l.haltes[0].naam + ' – ' + l.haltes.at(-1).naam)}" data-wijzig="lijn-naam" data-id="${l.id}"></label></div>
       ${spoorplanTekst(l)}
-      ${l._concept ? conceptBlok(l) : `${schemaBlok(l)}
+      ${l._concept ? conceptBlok(l) : `${krapBlok(l)}${schemaBlok(l)}
       ${l.bijzonder ? '' : `<button class="knop klein" data-actie="halte-erbij" data-id="${l.id}">＋ Station/halte toevoegen</button>`}`}
       ${richtingBlok(l)}
       ${(() => { const c = (l.echt && !l.aangepast) ? null : stroomCheck(spel, net, l); if (!c || (c.ok && !l.sleeploc)) return ''; return c.ok ? `<p class="chip">Sleeploc: ${esc(TYPE[l.sleeploc]?.naam || '')} over de stukken waar het eigen materieel niet kan <button class="knop klein" data-actie="sleeploc-weg" data-id="${l.id}">weg</button></p>`
@@ -2499,12 +2498,19 @@ function actieUit(a, d) {
     case 'sw-weg': { const w = paneelData.ink.wagons[+d.w]; if (w.delen.length > 1) { const [weg] = w.delen.splice(+d.d, 1); w.delen[Math.max(0, +d.d - 1)].len += weg.len; } paneelData.naam = null; ververs(); break; }
     case 'sw-kopie': { const w = paneelData.ink.wagons[+d.w]; paneelData.ink.wagons = paneelData.ink.wagons.map(() => JSON.parse(JSON.stringify(w))); paneelData.naam = null; ververs(); break; }
     case 'sn-standaard': paneelData.ink = standaardInrichting(paneelData.basis, TYPE[paneelData.basis].modus); paneelData.naam = null; ververs(); break;
+    case 'schema-auto': { echtVastzetten(l); l._vorigeTr = l.tr.map(x => [...x]); const alles = d.alles === '1', voor = l.tr.map(x => x.at(-1));
+      S.pasRijtijdenAan(l, l._wens?.typen || null, alles); l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l);
+      const v = r => Math.round((l.tr[r].at(-1) - voor[r]) / 60), tk = m => m ? `${m > 0 ? '+' : '−'}${Math.abs(m)} min` : 'gelijk';
+      melding(`Rijtijden van lijn ${l.nr} aangepast (hele rit heen ${tk(v(0))}${S.ritRichtingen(l) > 1 ? `, terug ${tk(v(1))}` : ''}).${l._wens ? ' Klik op „Materieel opslaan” om het nieuwe materieel in te zetten.' : ''}`, 7000); ververs(); break; }
+    case 'wens-opslaan': { const w = l._wens; if (!w || S.teKrap(l, w.typen).length) break; const { typen, ...nieuw } = w;
+      if (materieelZetten(l, nieuw)) { padOpnieuwNodig(l); melding(`Lijn ${l.nr} rijdt nu ook met ${typen.map(id => TYPE[id].naam).join(' + ')}.`); } ververs(); eigenNetBijwerken(); break; }
+    case 'wens-weg': delete l._wens; ververs(); break;
     case 'sam-erbij': { const v = $('sam-kies')?.value; if (v) { l._sam = l._sam || [...delenVan(l.typeId)]; l._sam.push(v); } ververs(); break; }
     case 'sam-weg': l._sam.splice(+d.i, 1); ververs(); break;
     case 'sam-op': { const k = +d.i; [l._sam[k - 1], l._sam[k]] = [l._sam[k], l._sam[k - 1]]; ververs(); break; }
     case 'sam-terug': l._sam = null; ververs(); break;
-    case 'sam-toepassen': { const o = l._sam; if (!o?.length) break; l.typeId = o.length > 1 ? samenstelling(o).id : o[0]; l._sam = null; S.herbereken(l); padOpnieuwNodig(l);
-      stroomBijwerken(l); melding(`Lijn ${l.nr} rijdt nu met ${TYPE[l.typeId].naam}.`); ververs(); break; }
+    case 'sam-toepassen': { const o = l._sam; if (!o?.length) break; l._sam = null; const ok = materieelZetten(l, { typeId: o.length > 1 ? samenstelling(o).id : o[0] }); if (!ok) { ververs(); break; } padOpnieuwNodig(l);
+      melding(`Lijn ${l.nr} rijdt nu met ${TYPE[l.typeId].naam}.`); ververs(); break; }
     case 'koop-nodig': {
       if (heeftMix(l)) { const h = hoofdType(l), n = Math.max(0, l.nodig - S.beschikbaarVoor(spel, l)); if (!n) break; mixActie('mix-koop', { doel: l.id, type: h, _n: n }); break; }
       const tekort = Object.entries(nodigLijn(l)).map(([c, k]) => [c, Math.max(0, k - (spel.voertuigen[c] || 0))]).filter(x => x[1] > 0);
@@ -2882,7 +2888,7 @@ function wijzig(w, i) {
     case 'nb-veld': paneelData.nb[i.dataset.k] = i.value; i.blur(); setTimeout(() => ververs(), 0); return;
     case 'nb-wacht': paneelData.nb.wacht[i.dataset.i] = Math.max(0, Math.min(120, Math.round(+i.value || 0))); i.blur(); setTimeout(() => ververs(), 0); return;
     case 'nb-dag': { const l2 = paneelData.nb.dagen, w2 = +i.dataset.w, k = l2.indexOf(w2); if (i.checked && k < 0) l2.push(w2); else if (!i.checked && k >= 0) l2.splice(k, 1); ververs(); return; }
-    case 'lijn-type': l.typeId = i.value; S.herbereken(l); stroomBijwerken(l); break;
+    case 'lijn-type': materieelZetten(l, { typeId: i.value }); break;
     case 'lw-kies': { const land = +i.dataset.land; l.locWissel = { ...(l.locWissel || {}) }; if (i.value) l.locWissel[land] = i.value; else delete l.locWissel[land];
       if (!Object.keys(l.locWissel).length) delete l.locWissel;
       l._landFrac = landVerdeling(net, l); l._wissels = wisselsPerRit(net, l); S.herbereken(l);
@@ -2890,7 +2896,7 @@ function wijzig(w, i) {
       const kosten = tekort.reduce((a, [c, n]) => a + n * TYPE[c].prijs, 0);
       if (tekort.length && betaal(kosten, tekort.map(([c, n]) => `${n} × ${TYPE[c].naam}`).join(', '))) { for (const [c, n] of tekort) spel.voertuigen[c] = (spel.voertuigen[c] || 0) + n; melding(`Gekocht voor de loc-wissel: ${tekort.map(([c, n]) => `${n} × ${TYPE[c].naam}`).join(', ')} (${S.euroKort(kosten)}).`, 7000); }
       stroomBijwerken(l); ververs(); return; }
-    case 'lijn-alt': l.altTypeId = i.value || null; break;
+    case 'lijn-alt': materieelZetten(l, { altTypeId: i.value || null }); break;
     case 'lcatering': l.catering = { ...(l.catering || {}), [i.dataset.k]: +i.value }; i.blur(); setTimeout(() => ververs(), 0); return;
     case 'lrest': {
       const v = i.dataset.veld, n = l.haltes.length - 1;
@@ -2915,12 +2921,9 @@ function wijzig(w, i) {
     case 'sn-van': paneelData.van = i.value || null; i.blur(); setTimeout(() => ververs(), 0); return;
     case 'aankomst': {
       const [rr, ii] = i.dataset.k.split(':').map(Number);
-      const gewenst = (tijd(i.value) - +i.dataset.dep) * 60, vroegst = l.trMin?.[rr]?.[ii] ?? 0;
-      l._vorigeTr = l.tr.map(x => [...x]);
-      l.aankomstWens = l.aankomstWens || {};
-      if (gewenst <= vroegst + 20) { delete l.aankomstWens[i.dataset.k]; if (gewenst < vroegst - 30) melding('Sneller kan niet: het voertuig rijdt dan al op de maximale snelheid van baanvak en materieel.'); }
-      else { if (gewenst > vroegst + 30 * 60) melding('Hooguit 30 minuten rustiger rijden per stuk.'); l.aankomstWens[i.dataset.k] = Math.round(gewenst); }
-      l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); i.blur(); setTimeout(() => ververs(), 0); break;
+      let gewenst = tijd(i.value) - +i.dataset.dep; if (gewenst < -720) gewenst += 1440;
+      l._vorigeTr = l.tr.map(x => [...x]); aankomstZetten(l, rr, ii, gewenst * 60);
+      i.blur(); setTimeout(() => ververs(), 0); break;
     }
     case 'halte-wacht': {
       l._vorigeTr = l.tr.map(x => [...x]); l.halteWacht = l.halteWacht || {}; const m = Math.max(0, Math.min(15, Math.round(+i.value || 0))); if (m) l.halteWacht[i.dataset.k] = m; else delete l.halteWacht[i.dataset.k]; l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); setTimeout(() => ververs(), 0); break; }
@@ -2938,19 +2941,15 @@ function wijzig(w, i) {
     case 'schema-weg': case 'schema-aan': { echtVastzetten(l); const r = +i.dataset.r, k = +i.dataset.i, tt = S.ritTijden(l, r), x = tt[k], eerste = l.vertrek[r]?.[0] ?? S.cyclusAnker(l, r), b = ((eerste % 60) + 60) % 60;
       const oud = w === 'schema-weg' ? x.weg : x.aan, nieuw = leesH(i.value, b + oud);
       if (nieuw == null) { melding('Typ een tijd als H:18 of H+1:08 (H = het uur waarin de rit vertrekt), of alleen de minuten.'); break; }
-      l._vorigeTr = l.tr.map(q => [...q]); let d;
-      if (w === 'schema-weg') { // later vertrekken = langer stoppen, bij elke rit
-        const dw = l.halteWacht?.[`${r}:${k}`] || 0, wil = Math.round(nieuw - b - x.min);
-        if (wil < 0) melding(`Eerder vertrekken kan niet: korter dan ${Math.max(0, Math.round((x.min - x.aan) * 60))} s stoppen lukt hier niet.`);
-        const m = Math.max(0, Math.min(60, wil)); l.halteWacht = l.halteWacht || {}; if (m) l.halteWacht[`${r}:${k}`] = m; else delete l.halteWacht[`${r}:${k}`]; d = (m - dw) * 60;
-      } else { // later aankomen = rustiger rijden op het stuk ervoor (hooguit 30 min); sneller dan het maximum kan niet
-        const gewenst = (nieuw - b) * 60, vroegst = l.trMin?.[r]?.[k] ?? 0, kw = `${r}:${k}`; l.aankomstWens = l.aankomstWens || {};
-        if (gewenst <= vroegst + 20) { delete l.aankomstWens[kw]; if (gewenst < vroegst - 30) melding('Sneller kan niet: het voertuig rijdt dan al op de maximale snelheid van baanvak en materieel.'); }
-        else { if (gewenst > vroegst + 30 * 60) melding('Hooguit 30 minuten rustiger rijden per stuk.'); l.aankomstWens[kw] = Math.round(Math.min(gewenst, vroegst + 30 * 60)); }
-        d = (l.aankomstWens[kw] ?? vroegst) - x.aan * 60;
-      }
-      for (const q of Object.keys(l.aankomstWens || {})) { const [rr, j] = q.split(':').map(Number); if (rr === r && j > k) l.aankomstWens[q] += d; } // alles erna schuift mee
-      l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l); break; }
+      l._vorigeTr = l.tr.map(q => [...q]);
+      if (w === 'schema-weg') { // later vertrekken = langer stoppen, bij elke rit; alles erna schuift mee
+        const wil = nieuw - b - x.min;
+        if (wil <= -1) melding(`Eerder vertrekken kan niet: korter dan ${Math.max(0, Math.round((x.min - x.aan) * 60))} s stoppen lukt hier niet.`);
+        const m = Math.max(0, Math.min(60, Math.round(wil * 100) / 100)); l.halteWacht = { ...(l.halteWacht || {}) }; if (m > 0) l.halteWacht[`${r}:${k}`] = m; else delete l.halteWacht[`${r}:${k}`];
+        l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l);
+      } else aankomstZetten(l, r, k, (nieuw - b) * 60); // later aankomen = rustiger rijden; sneller dan het minimum kan niet
+      break; }
+    case 'tijdhalte': { const k = `${i.dataset.r}:${i.dataset.h}`; l.tijdhalte = { ...(l.tijdhalte || {}), [k]: i.checked }; S.herbereken(l); break; }
     case 'lijn-nr': { const nr = i.value.trim().slice(0, 12); if (!nr) { melding('Een lijn heeft een nummer nodig.'); break; }
       const dubbel = spel.lijnen.find(x => x !== l && !x.bijzonder && String(x.nr).trim().toLowerCase() === nr.toLowerCase());
       l.nr = nr; melding(dubbel ? `Let op: lijn ${nr} bestaat al (${dubbel.naam || dubbel.haltes[0].naam + ' – ' + dubbel.haltes.at(-1).naam}). Dat mag, maar reizigers kunnen ze verwarren.` : `Lijn heet nu ${nr}.`, 6000); break; }
@@ -2999,6 +2998,34 @@ function wijzig(w, i) {
     case 'achtergrond': spel.achtergrond = i.value; kaart.zetAchtergrond(i.value); jaarBijwerken(); $('bron').textContent = ACHTERGROND_KEUZE[i.value]?.bron || ''; break;
   }
   i.blur(); ververs(); eigenNetBijwerken();
+}
+// aankomsttijd bij halte i zetten (s na het vertrek bij de eerste halte); korter dan het voertuig kan, mag niet
+function aankomstZetten(l, r, i, sec) {
+  const uit = S.zetAankomst(l, r, i, sec), n = l.haltes.length, naam = k => l.haltes[r ? n - 1 - k : k].naam;
+  if (uit === 'kort') { melding(`Dat haalt het voertuig niet: ${naam(i - 1)} – ${naam(i)} duurt minstens ${minSec(l._min[r][i])}. De tijd blijft zoals hij was.`, 7000); return; }
+  if (uit === 'lang') melding('Hooguit 30 minuten rustiger rijden per stuk.');
+  l.aangepast = true; S.herbereken(l); padOpnieuwNodig(l);
+}
+const minSec = s => { s = Math.ceil(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min`; };
+// Ander materieel op een lijn: past het in het ingestelde schema, dan gaat het meteen in. Is het schema te krap, dan blijft
+// het een voorstel (l._wens) tot je de rijtijden hebt aangepast en zelf opslaat. Geeft true als het is ingegaan.
+function materieelZetten(l, nieuw) {
+  const na = { ...l, ...nieuw }, typen = S.lijnTypen(na), erbij = typen.some(id => !S.lijnTypen(l).includes(id));
+  const krap = erbij ? S.teKrap(l, typen) : [];
+  if (krap.length) { l._wens = { ...nieuw, typen }; melding(`${typen.filter(id => !S.lijnTypen(l).includes(id)).map(id => TYPE[id].naam).join(' en ')} haalt het ritschema van lijn ${l.nr} niet. Pas eerst de rijtijden aan; daarna kun je het opslaan.`, 8000); return false; }
+  if (l.echt?.t && l.schema?.h == null) l.schema = { ...(l.schema || { rij: {} }), h: l._halteTijd }; // het schema houdt zijn stops, wat er ook rijdt
+  Object.assign(l, nieuw); delete l._wens; l._altD = undefined; S.herbereken(l); stroomBijwerken(l); return true;
+}
+function krapBlok(l) {
+  const w = l._wens, krap = S.teKrap(l, w?.typen || null); if (!w && !krap.length) return '';
+  if (!w && l.echt?.t && !l.aangepast) return '';
+  const naam = w ? w.typen.filter(id => !S.lijnTypen(l).includes(id)).map(id => esc(TYPE[id]?.naam || id)).join(' en ') : '';
+  const rij = x => `<tr><td>${x.stop ? `Stop in ${esc(x.van)}` : `${esc(x.van)} – ${esc(x.naar)}`}</td><td class="getal">${minSec(Math.floor(x.nu))}</td><td class="getal"><b>${minSec(x.nodig)}</b></td></tr>`;
+  return `<div class="kaartje concept" id="krap-${l.id}"><b${krap.length ? ' style="color:var(--rood)"' : ''}>${w ? (krap.length ? `${naam} haalt dit schema niet` : `Het schema past nu bij ${naam}`) : 'Dit schema is krapper dan het materieel kan rijden'}</b>
+    ${w && krap.length ? '<p class="klein">Het nieuwe materieel staat nog niet op de lijn. Maak eerst de rijtijden ruimer: met de knop, of zelf in het schema hieronder.</p>' : !w ? '<p class="klein">Er verandert niets vanzelf: de lijn rijdt zoals hij staat ingesteld, tot je het aanpast.</p>' : ''}
+    ${krap.length ? `<table class="tabel klein"><tr><th>Stuk</th><th class="getal">ingesteld</th><th class="getal">minstens</th></tr>${krap.slice(0, 6).map(rij).join('')}</table>${krap.length > 6 ? `<p class="klein">En nog ${krap.length - 6}.</p>` : ''}` : ''}
+    <div class="rij">${krap.length ? `<button class="knop" data-actie="schema-auto" data-id="${l.id}">Rijtijden automatisch aanpassen</button>` : ''}
+      ${w ? `<button class="knop hoofd" data-actie="wens-opslaan" data-id="${l.id}" ${krap.length ? 'disabled title="eerst het schema aanpassen"' : ''}>Materieel opslaan</button><button class="knop" data-actie="wens-weg" data-id="${l.id}">Annuleren</button>` : ''}</div></div>`;
 }
 function padOpnieuwNodig(l) {
   if (l.modus !== 'trein' || l.eigenSpoor) return;
@@ -3079,7 +3106,7 @@ function voerUit(vz, waarde) {
   }
   if (vz.soort === 'concessie') {
     const l = lijnVan(vz.lijnId); if (!l) return;
-    if (waarde.modus === 'belbus') { l.modus = 'belbus'; l.typeId = 'taxibus'; S.herbereken(l); }
+    if (waarde.modus === 'belbus') { l.modus = 'belbus'; l.typeId = 'taxibus'; delete l.schema; S.herbereken(l); }
     l.concessie = true;
   }
   eigenNetBijwerken();
@@ -3670,17 +3697,22 @@ function zorgMix(l) {   // oude lijnen (standaard + alternatief): omzetten naar 
   }
   return l.mix;
 }
-function mixGewijzigd(doel) {
+function mixGewijzigd(doel, oud = null) { // oud: de mix van vóór de wijziging; haalt nieuw materieel het schema niet, dan gaat het niet in
   if (doel === 'nl') return;
-  const h = hoofdType(doel); doel._altD = undefined;
-  if (h && h !== doel.typeId) { doel.typeId = h; S.herbereken(doel); stroomBijwerken(doel); }
+  const mix = doel.mix, h = hoofdType(doel) || doel.typeId; doel._altD = undefined;
+  if (!oud) { if (h !== doel.typeId) { doel.typeId = h; S.herbereken(doel); stroomBijwerken(doel); } return; }
+  const zelfde = S.lijnTypen({ ...doel, mix: oud }).join() === S.lijnTypen({ ...doel, typeId: h }).join();
+  if (zelfde) return;
+  doel.mix = oud; materieelZetten(doel, { typeId: h, mix });
 }
 // gekochte of samengestelde voertuigen meteen op een lijn zetten (tot wat de lijn nodig heeft)
 function mixErbij(l, id, n) {
+  const open = l._wens?.mix?.find(x => x.id === id); if (open && !S.lijnTypen(l).includes(id)) { open.n += n; return; } // wacht nog op het schema
   const mix = zorgMix(l), m = mix.find(x => x.id === id), op = mix.reduce((a, x) => a + (x.n || 0), 0);
   const k = Math.max(0, Math.min(n, vrijVoor(spel, id, l) - (m?.n || 0), Math.max(n, l.nodig - op)));
+  const oud = mix.map(x => ({ ...x }));
   if (m) m.n = (m.n || 0) + k; else mix.push({ id, n: k, rol: 'hoofd' });
-  mixGewijzigd(l);
+  mixGewijzigd(l, oud);
 }
 function mixKoopLijst(doel, modus, tekort) {
   const open = doel === 'nl' ? paneelData._mixKoop : mixKoopOpen?.id === doel.id ? mixKoopOpen.soort : null; if (!open) return '';
@@ -3736,13 +3768,13 @@ const mixSamenvatting = l => { const mix = heeftMix(l) ? l.mix : null;
 const nlBewaar = dd => { dd.nrIn = $('nl-nr')?.value ?? dd.nrIn; dd.naamIn = $('nl-naam')?.value ?? dd.naamIn; dd.spitsIn = $('nl-spits')?.value ?? dd.spitsIn; dd.dalIn = $('nl-dal')?.value ?? dd.dalIn; dd.avondIn = $('nl-avond')?.value ?? dd.avondIn; };
 function mixActie(a, d) {
   const nl = d.doel === 'nl', l = nl ? null : lijnVan(d.doel); if (!nl && !l) return;
-  const doel = nl ? 'nl' : l, mix = mixVan(doel), i = +d.i;
+  const doel = nl ? 'nl' : l, mix = mixVan(doel), i = +d.i, oud = nl ? null : mix.map(x => ({ ...x })); let gedaan = false;
   if (nl) nlBewaar(paneelData);
   const koop = (typeId, n) => { const per = nodigPer(typeId), kosten = Object.entries(per).reduce((s2, [c, k]) => s2 + TYPE[c].prijs * k * n, 0);
     if (!betaal(kosten, `${n} × ${TYPE[typeId].naam}`)) return false;
     for (const [c, k] of Object.entries(per)) { spel.voertuigen[c] = (spel.voertuigen[c] || 0) + k * n; (spel.aankopen ||= []).push({ id: c, n: k * n, dag: spel.dag, jaar: spel.jaar }); }
     melding(`${n} × ${TYPE[typeId].naam} gekocht (${S.euroKort(kosten)}) en op deze lijn gezet.`); return true; };
-  const zet = (typeId, n) => { if (nl) { const m = mix.find(x => x.id === typeId); if (m) m.n += n; else mix.push({ id: typeId, n, rol: 'hoofd' }); } else mixErbij(l, typeId, n); };
+  const zet = (typeId, n) => { if (nl) { const m = mix.find(x => x.id === typeId); if (m) m.n += n; else mix.push({ id: typeId, n, rol: 'hoofd' }); } else { mixErbij(l, typeId, n); gedaan = true; } };
   if (a === 'mix-n') { const m = mix[i]; if (!m) return; const w = +d.w; m.n = Math.max(0, (m.n || 0) + (w > 0 ? Math.min(1, vrijVoor(spel, m.id, l) - (nl ? m.n : m.n)) : -1)); }
   else if (a === 'mix-op' && i > 0) [mix[i - 1], mix[i]] = [mix[i], mix[i - 1]];
   else if (a === 'mix-weg') mix.splice(i, 1);
@@ -3758,7 +3790,7 @@ function mixActie(a, d) {
     if (nl) { terugNaarLijn = paneelData; openPaneel('bouwer', { modus: paneelData.modus, delen: [{ id: '', n: 1 }], aantal: 1, terug: true }); return; }
     openPaneel('bouwer', { modus: l.modus, delen: [{ id: '', n: 1 }], aantal: 1, terugLijn: l.id }); return;
   }
-  mixGewijzigd(doel); ververs();
+  if (!gedaan) mixGewijzigd(doel, oud); ververs();
 }
 
 // ---------------------------------------------------------------- voertuig samenstellen
@@ -3977,7 +4009,8 @@ function maakNieuweLijn() {
   if (d.freqSoort === 'eenmalig' && d.een) { l.dienst = 'eenmalig'; l.ritten = [{ r: 0, t: d.een.t, dag: d.een.dag }, ...(d.een.terug != null && S.ritRichtingen(l) > 1 ? [{ r: 1, t: d.een.terug, dag: d.een.dag }] : [])]; S.herbereken(l); }
   if (d.terugVan) { l.paar = d.terugVan.id; d.terugVan.paar = l.id; S.herbereken(d.terugVan); S.herbereken(l); }
   const terugBouwen = d.richting === 'heen' && !d.terugVan && !d.rond && $('nl-terug')?.checked;
-  if (mix) { l.mix = mix.map(m => ({ id: m.id, n: Math.max(0, Math.min(m.n || 0, vrijVoor(spel, m.id, l))), rol: m.rol || 'hoofd' })); S.herbereken(l); }
+  if (mix) { l.mix = mix.map(m => ({ id: m.id, n: Math.max(0, Math.min(m.n || 0, vrijVoor(spel, m.id, l))), rol: m.rol || 'hoofd' })); delete l.schema; S.herbereken(l); }
+  if (S.isBus(l)) { for (let r = 0; r < S.ritRichtingen(l); r++) for (const i of l._th[r]) if (i) (l.halteWacht ||= {})[`${r}:${i}`] = 1; S.herbereken(l); } // tijdhaltes: een minuut langer, om weer op tijd te komen
   if (mix && $('nl-koop').checked) { // wat nog ontbreekt: bijkopen van het hoofdmaterieel en op de lijn zetten
     const tekort = Math.max(0, l.nodig - l.mix.reduce((a, m) => a + m.n, 0)), h = l.mix.find(m => m.id === hoofdType(l)) || l.mix[0];
     if (tekort && h) {
@@ -4337,7 +4370,7 @@ const pakUit = d => { const u = []; let x = 0, y = 0; for (let i = 0; i < d.leng
 function opslagVorm() {
   const kopie = { ...spel, lijnen: spel.lijnen.map(l => {
     const { cum, km, t, tr, vertrek, _vangst, _spoor, _altD, _typ, _banen, _banenVan, _vorm, _vormVan, _perronMis, _tunnel, _tunnelVan, _trolley, _ontwerp, _sam, _eff, _halteTijd, _vorigeTr, trMin, _vraag, _vraagDag, _omloopN, _concept, bbox, nodig, duur, lengteKm, stat, bezetting, ...rest } = l;
-    for (const k of ['_lk', '_st', '_stVan', '_stopVan', '_ritWacht', '_kruis', '_blok', '_blokVan', '_blokJaar', '_blokVersie', '_vf']) delete rest[k]; // afgeleid, wordt opnieuw berekend
+    for (const k of ['_lk', '_st', '_stVan', '_stopVan', '_ritWacht', '_kruis', '_blok', '_blokVan', '_blokJaar', '_blokVersie', '_vf', '_minima', '_min', '_kmRoute', '_hn', '_th', '_plan', '_loop', '_loopVan', '_wens', '_oud']) delete rest[k]; // afgeleid, wordt opnieuw berekend
     if (l.bron && !l.aangepast) { delete rest.route; delete rest.echt; }
     else {
       if (rest.echt) rest.echt = { ...rest.echt, v: undefined };
@@ -4367,7 +4400,7 @@ async function bewaar(hand) {
 let opslagGewaarschuwd = false, onlineGewaarschuwd = false;
 async function laadSpel(data, nieuwSlot) {
   spel = data; slot = nieuwSlot;
-  zetJaar(spel.jaar); spel.series = spel.series || []; registreerSeries(spel.series); zetKlassePrijzen(spel.klassePrijs);
+  zetJaar(spel.jaar); S.zetBaanJaar(spel.jaar); spel.series = spel.series || []; registreerSeries(spel.series); zetKlassePrijzen(spel.klassePrijs);
   for (const l of spel.lijnen) samenstellingVan(l.typeId); // samengestelde treinen opnieuw aanmaken
   for (const id of spel.samenstellingen || []) samenstellingVan(id);
   // oude genummerde haltes ("Plaats, Halte 3") krijgen hun echte naam, ook in de lijnen die er stoppen
@@ -4389,6 +4422,7 @@ async function laadSpel(data, nieuwSlot) {
       const v = D.vervoerders.find(x => x.id === l.bron.vervoerder);
       if (v) { const ai = await laadVervoerderLijnen(v); const a = ai.find(x => x.lijnId === l.bron.lijnId && x.sleutel.endsWith(':0')); if (a) vulVanAI(l, a, ai); }
     }
+    if (!l.schema && !l.ai) l._oud = true; // spel van vóór het vaste ritschema: de tijden blijven zoals ze waren
     if (l.route) S.herbereken(l);
   }
   spel.lijnen = spel.lijnen.filter(l => l.route);
@@ -4400,6 +4434,7 @@ async function laadSpel(data, nieuwSlot) {
   }
   for (const s of spel.spoor) if (s.klaar) { net.voegEigenSpoorToe(s.punten, s.eigenaar, s.sporen + (s.extraSporen || 0), spel.jaar, s.soort || 0, s.dienst || 0); const vt = s.verdubbeltSleutel ? net.takMetSleutel(s.verdubbeltSleutel) : net.takken[s.verdubbelt]; if (s.verdubbelt != null && vt) { vt.sporen = s.nieuwSporen || 2; s.verdubbelt = vt.i; } }
   for (const b of spel.bovenleiding || []) if (b.klaar) bovenleidingToevoegen(b.punten);
+  for (const l of spel.lijnen) if (['trein', 'metro', 'sneltram', 'tram'].includes(l.modus)) S.herbereken(l); // nu het spoor er is: de kortste rijtijden (het schema blijft)
   leegToepassen();
   begin();
   // het gebied van je eigen lijnen (of wat je nu ziet)
@@ -4435,7 +4470,7 @@ async function nieuwSpelStarten() {
     $('start').close(); laad.toon('Spoornet laden'); laad.nieuweFase();
     await laadDelen(startDelen(soort === 'leeg' ? leegKeuze().land : $('s-land')?.value || 'NL', !!$('s-grens')?.checked, vervoerder?.bbox || null), { groot: true });
   }
-  zetJaar(jaar); registreerSeries([]); zetKlassePrijzen(null);
+  zetJaar(jaar); S.zetBaanJaar(jaar); registreerSeries([]); zetKlassePrijzen(null);
   spel = S.nieuwSpel({ naam: vervoerder?.naam || hist?.naam || naam, kleur: vervoerder ? vervoerderKleur(vervoerder.naam) : hist?.kleur || $('s-kleur').value, jaar, start: soort, vervoerder: vervoerder ? { id: vervoerder.id, naam: vervoerder.naam, leden: vervoerder.leden.map(v => v.id) } : hist ? { id: hist.id, naam: hist.naam, hist: true } : null, kapitaal: +($('s-kapitaal')?.value || 200e6) });
   // lege regio: de lijnen die in het gekozen gebied stoppen zijn opgeheven (behalve de soorten die blijven rijden)
   if (soort === 'leeg') { spel.leeg = leegKeuze(); leegToepassen(); melding(`${spel.leeg.naam}: het openbaar vervoer is opgeheven${spel.leeg.behoud.length ? ' (behalve ' + spel.leeg.behoud.join(', ') + ')' : ''}. Aan jou om het aan te leggen.`, 9000); }
@@ -4465,7 +4500,7 @@ async function nieuwSpelStarten() {
       vulVanAI(l, a, lijnen.filter(x => x.vervoerder === a.vervoerder));
       const lijn = S.maakLijn(spel, { nr: a.nr, naam: a.naam, modus, typeId: typeVoor({ ...a, typeId: null, _typ: null }, spel.jaar, standaardType) || S.standaardTypeVoor(spel, modus), haltes: l.haltes, route: l.route, concessie: true });
       if (modus === 'trein') { lijn.spitsDubbel = true; S.herbereken(lijn); } // zoals in het echt: in de spits gekoppeld
-      lijn.echt = l.echt; lijn.bron = { vervoerder: a.vervoerder, lijnId: a.lijnId }; lijn.paden = 99; S.herbereken(lijn);
+      lijn.echt = l.echt; delete lijn.schema; delete lijn.halteWacht; lijn.bron = { vervoerder: a.vervoerder, lijnId: a.lijnId }; lijn.paden = 99; S.herbereken(lijn);
     }
     for (const l of spel.lijnen) spel.voertuigen[l.typeId] = (spel.voertuigen[l.typeId] || 0) + Math.ceil(l.nodig * 1.08);
     spel.geld = +($('s-kapitaal')?.value || 200e6); // gekozen startkapitaal
@@ -4808,22 +4843,23 @@ function spoorKeuze(l, r, naam, st) {
 // Schema bovenaan het lijnscherm: één rit per richting met aankomst en vertrek per halte (H = het uur van vertrek).
 // Het ritme (de frequentie per periode) bepaalt hoe vaak het zich herhaalt.
 function schemaBlok(l) {
-  const n = l.haltes.length, hoog = l.dienst !== 'laag' && l.dienst !== 'eenmalig', dal = l.interval?.dal, trein = l.modus === 'trein';
+  const n = l.haltes.length, bus = S.isBus(l), krap = new Set(S.teKrap(l, l._wens?.typen || null).map(x => `${x.r}:${x.i}`)), hoog = l.dienst !== 'laag' && l.dienst !== 'eenmalig', dal = l.interval?.dal, trein = l.modus === 'trein';
   const spits = [l.interval?.ochtendspits, l.interval?.avondspits].find(f => f && f < 999 && f !== dal);
   const tabel = r => {
     const volg = r ? [...l.haltes].reverse() : l.haltes, tt = S.ritTijden(l, r), eerste = l.vertrek[r]?.[0] ?? S.cyclusAnker(l, r), b = ((eerste % 60) + 60) % 60;
-    const veld = (soort, i, m) => `<input value="${hTijd(b + m)}" data-wijzig="schema-${soort}" data-id="${l.id}" data-r="${r}" data-i="${i}" title="H = het uur waarin de rit vertrekt; typ bv. H+1:08 of alleen de minuten" style="width:5.2em">`;
+    const veld = (soort, i, m) => { const rood = soort === 'aan' && krap.has(`${r}:${i}`); return `<input value="${hTijd(b + m)}" data-wijzig="schema-${soort}" data-id="${l.id}" data-r="${r}" data-i="${i}" title="${soort === 'aan' ? `rijtijd nu ${minSec(Math.max(0, (m - tt[i - 1].weg) * 60))}, minstens ${minSec(l._min[r][i])}. ` : ''}H = het uur waarin de rit vertrekt; typ bv. H+1:08 of alleen de minuten" style="width:5.2em${rood ? ';border-color:var(--rood);color:var(--rood)' : ''}">`; };
     const rij = (h, i) => { const x = tt[i], stop = i && i < n - 1 ? Math.round(x.weg - x.aan) : 0;
       const weg = i === n - 1 ? '' : !i ? (hoog ? `<input type="time" value="${S.klok(eerste + x.weg)}" data-wijzig="schema-eerste" data-id="${l.id}" data-r="${r}" title="eerste rit van de dag in dit ritme" style="width:6.2em"> <span class="klein">${hTijd(b + x.weg)}</span>` : hTijd(b + x.weg)) : veld('weg', i, x.weg);
       const sv = trein ? perronVinder()(h.x, h.y) : null;
-      return `<tr><td>${esc(h.naam)}${stop > 1 ? ` <span class="klein">${stop} min stop</span>` : ''}</td><td class="getal">${i ? veld('aan', i, x.aan) : ''}</td><td class="getal">${weg}</td>${trein ? `<td>${sv ? spoorKeuze(l, r, h.naam, { naam: sv.st.n, x: sv.st.x, y: sv.st.y, p: sv.st.p }) : ''}</td>` : ''}
+      return `<tr><td>${esc(h.naam)}${stop > 1 ? ` <span class="klein">${stop} min stop</span>` : ''}${bus && i && i < n - 1 ? ` <label class="klein" title="tijdhalte: is de bus te vroeg, dan wacht hij hier tot de vertrektijd"><input type="checkbox" data-wijzig="tijdhalte" data-id="${l.id}" data-r="${r}" data-h="${esc(h.naam)}" ${S.isTijdhalte(l, r, i) ? 'checked' : ''}> ⏱ tijdhalte</label>` : ''}</td><td class="getal">${i ? veld('aan', i, x.aan) : ''}</td><td class="getal">${weg}</td>${trein ? `<td>${sv ? spoorKeuze(l, r, h.naam, { naam: sv.st.n, x: sv.st.x, y: sv.st.y, p: sv.st.p }) : ''}</td>` : ''}
         ${!r && !l.bijzonder ? `<td><button class="knop klein" data-actie="halte-weg" data-id="${l.id}" data-i="${i}" title="halte uit de lijn halen (eerst als concept)">✕</button></td>` : ''}</tr>`; };
     return `<tr><th>${r ? 'Terug' : 'Heen'}</th><th class="getal">aankomst</th><th class="getal">vertrek</th>${trein ? '<th title="perronspoor; auto = automatisch gekozen">spoor</th>' : ''}${r ? '' : '<th></th>'}</tr>${volg.map(rij).join('')}`;
   };
   const ritme = !hoog ? 'Losse ritten: dit schema geldt voor elke rit; de vertrektijden per rit stel je in bij Dienstregeling.'
     : dal > 0 && dal < 999 ? `Dit schema herhaalt zich ${freqNaam(dal)}${spits ? ` (in de spits ${freqNaam(spits)})` : ''} tot de laatste rit om ${S.klok(l.laatste)}.` : 'Overdag rijdt deze lijn niet; zie Dienstregeling.';
-  return `<p class="klein">${ritme} H = het uur waarin de rit vertrekt. Laat je een rit ergens later vertrekken (langer stoppen) of later aankomen (rustiger rijden), dan schuift alles erna mee, bij elke rit.</p>
-    <div style="overflow-x:auto"><table class="tabel klein schema">${tabel(0)}${S.ritRichtingen(l) > 1 ? tabel(1) : ''}</table></div>`;
+  return `<p class="klein">${ritme} H = het uur waarin de rit vertrekt. Laat je een rit ergens later vertrekken (langer stoppen) of later aankomen (rustiger rijden), dan schuift alles erna mee, bij elke rit. Sneller dan het traagste materieel op deze lijn kan rijden, mag niet.${bus ? ' Een bus rijdt onderweg soms iets voor of achter door reizigers en verkeer. Bij een tijdhalte ⏱ wacht hij tot de vertrektijd; plan daar een iets langere stop, dan komt hij weer op tijd.' : ''}</p>
+    <div style="overflow-x:auto"><table class="tabel klein schema">${tabel(0)}${S.ritRichtingen(l) > 1 ? tabel(1) : ''}</table></div>
+    <button class="knop klein" data-actie="schema-auto" data-alles="1" data-id="${l.id}" title="zet alle rijtijden op de kortste tijd van het traagste materieel plus 7% speling; tijden die je zelf hebt gezet vervallen, extra stoptijden blijven">Alle rijtijden opnieuw berekenen</button>`;
 }
 function dienstBlok(l) {
   if (l.dienst === 'eenmalig') { const r = l.ritten || []; return `<p>Eenmalige rit op <b>${S.datumTekst(r[0]?.dag ?? spel.dag)}</b>: ${r.map(x => `${x.r ? 'terug' : 'heen'} ${S.klok(x.t)}`).join(', ')}. Daarna vervalt de lijn.</p>`; }
@@ -4898,9 +4934,11 @@ function stationOverzicht(s) {
       const t = l.tr?.[r] || l.t, x = S.ritTijden(l, r)[i];
       let eerste = true; const vt = l.vertrek[r] || [];
       for (const [j, v] of vt.entries()) {
-        const pw = l._ritWacht?.get(`${r}:${v}`) || [], extra = pw.reduce((a, q) => a + (q.t <= t[i] + 1 ? q.w : 0), 0) / 60; // vaste wachttijd uit het spoorplan
-        const aan = i ? v + x.aan + extra : null, weg = i < n - 1 ? v + x.weg + extra : null, tijd = aan ?? weg;
-        if (tijd >= nu - 0.5 && tijd <= nu + stationVenster) { rijen.push({ l, r, v, i, aan, weg, dep: weg, naar: volg[n - 1].naam, van: volg[0].naam, halte: volg[i].naam, eerste: weg != null && eerste, vorige: j > 0 ? vt[j - 1] : null }); if (weg != null) eerste = false; }
+        if (l._kruis?.mislukte?.includes(`${r}:${v}`)) continue; // geen pad: rijdt niet
+        const aan = i ? v + x.aan : null, weg = i < n - 1 ? v + x.weg : null, tijd = aan ?? weg;
+        if (tijd < nu - 30 || tijd > nu + stationVenster) continue;
+        const L = S.ritLoop(l, r, v), af = Math.floor((weg != null ? v + L.weg[i] / 60 : v + L.aan[i] / 60) + 1e-6) - Math.floor((weg ?? aan) + 1e-6); // echt later of eerder dan het schema
+        if (tijd + Math.max(0, af) >= nu - 0.5) { rijen.push({ l, r, v, i, aan, weg, af, dep: weg, naar: volg[n - 1].naam, van: volg[0].naam, halte: volg[i].naam, eerste: weg != null && eerste, vorige: j > 0 ? vt[j - 1] : null }); if (weg != null) eerste = false; }
       }
     }
   }
@@ -4920,7 +4958,7 @@ function stationOverzicht(s) {
     ${sp ? `<label class="veld" style="max-width:22em">Aantal perronsporen (leeg = ${sp.echt ? 'uit de dienstregeling' : 'schatting'})<input type="number" min="1" max="40" value="${sp.eigenAantal || ''}" placeholder="${sp.P}" data-wijzig="sporen-aantal" data-k="${esc(stationSleutel(s))}" data-x="${s.x}" data-y="${s.y}" style="width:5em"></label>` : ''}
     <div class="rij">${knop(60, '1 uur', stationVenster === 60)}${knop(120, '2 uur', stationVenster === 120)}${knop(180, '3 uur', stationVenster === 180)}${knop('eigen', 'Alleen eigen lijnen', stationEigen)}</div>
     ${toon.length ? `<div style="overflow-x:auto"><table class="tabel klein"><tr><th class="getal">Aan</th><th class="getal">Vertrek</th><th>Spoor</th><th>Lijn</th><th>Vervoerder</th><th>Richting</th><th title="vertrekken van andere lijnen 2 tot 10 min na aankomst">Aansluiting</th><th class="getal">Wachtend</th></tr>
-      ${toon.map((x, k) => `<tr><td class="getal">${x.aan != null ? S.klok(Math.floor(x.aan)) : ''}</td><td class="getal"><b>${x.weg != null ? S.klok(Math.floor(x.weg)) : ''}</b></td>
+      ${toon.map((x, k) => `<tr><td class="getal">${x.aan != null ? S.klok(x.aan) : ''}</td><td class="getal"><b>${x.weg != null ? S.klok(x.weg) : ''}</b>${x.af ? ` <span class="klein" style="color:${x.af > 0 ? 'var(--rood)' : 'var(--groen)'}" title="verwacht">${x.af > 0 ? '+' : '−'}${Math.abs(x.af)}</span>` : ''}</td>
         <td>${spoor(x)}</td><td ${eigen(x.l) ? `data-actie="toon-lijn" data-id="${x.l.id}" style="cursor:pointer" title="naar de lijn"` : ''}>${nr(x.l)}</td><td>${esc(eigen(x.l) ? spel.naam : x.l.vervoerderNaam || '')}</td><td>${x.weg == null ? `<span class="klein">uit ${esc(x.van)} (eindpunt)</span>` : esc(x.naar)}</td><td>${aansluit(x)}</td><td class="getal">${wachtend(x, k)}</td></tr>`).join('')}</table></div>
       ${rijen.length > toon.length ? `<p class="klein">En nog ${rijen.length - toon.length} ritten in dit venster.</p>` : ''}` : `<p>Het komende ${stationVenster === 60 ? 'uur' : stationVenster / 60 + ' uur'} stopt hier niets.</p>`}
     <p class="klein">Spoor: kies bij je eigen treinen een vast spoor (of auto); dat geldt voor elke rit en is hetzelfde als het spoor in het schema van de lijn. ⚠ = op dat spoor staat dan ook een andere trein. Wachtend = reizigers die nu op het perron staan; voor latere ritten staat in grijs hoeveel er verwacht worden.</p>
@@ -4952,9 +4990,9 @@ function spoorplanTekst(l) {
   const n = l.haltes.length, per = new Map();
   for (const [sl, w] of l._ritWacht || []) { const r = +sl[0]; for (const q of w) { const h = q.h >= 0 ? l.haltes[r ? n - 1 - q.h : q.h]?.naam || '?' : 'een passeerspoor of sein'; per.set(h, (per.get(h) || 0) + q.w); } }
   const top = [...per].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([h, s]) => `${esc(h)} (${Math.round(s / 60)} min/dag)`).join(', ');
-  return `<p class="klein">Spoorplan: ${k.ritten ? `${k.ritten} rit(ten) wachten vast op een tegentrein (enkelspoor) of voorganger, samen ${Math.round(k.wacht / 60)} min per dag${top ? `; vooral bij ${top}` : ''}.` : 'geen wachttijden: het spoor is vrij.'}
+  return `<p class="klein">Spoorplan: ${k.ritten ? `${k.ritten} rit(ten) wachten op een tegentrein op enkelspoor en rijden dus later dan het schema, samen ${Math.round(k.wacht / 60)} min per dag${top ? `; vooral bij ${top}` : ''}.` : 'geen wachttijden: elke trein rijdt precies volgens het schema.'}${k.dicht ? `<br>Let op: ${k.dicht} rit(ten) rijden ergens op hetzelfde spoor binnen anderhalve minuut van een andere trein (vooral ${Object.entries(k.met).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n2, x]) => `${esc(n2)}: ${x}×`).join(', ')}). Ze houden elkaar in het spel niet op; verschuif de tijden als je dat netter wilt.` : ''}
     ${k.mislukt ? `<span class="chip fout">${k.mislukt} rit(ten) krijgen geen pad en vallen uit</span> (ze zouden meer dan 25 min moeten wachten). Leg een passeerspoor (kort stuk dubbelspoor) of dubbelspoor aan, of verschuif de vertrektijden.` : ''}
-    ${!l.ai && (k.ritten || k.mislukt) ? `<br><button class="knop klein" data-actie="spoor-afstem" data-id="${l.id}" title="zoekt de verschuiving van heen- en terugrichting (binnen één interval) met het minste wachten">Vertrektijden afstemmen op het spoor</button>` : ''}</p>`;
+    ${!l.ai && (k.ritten || k.mislukt || k.dicht) ? `<br><button class="knop klein" data-actie="spoor-afstem" data-id="${l.id}" title="zoekt de verschuiving van heen- en terugrichting (binnen één interval) met het minste wachten">Vertrektijden afstemmen op het spoor</button>` : ''}</p>`;
 }
 let perronVind = null;
 const perronVinder = () => perronVind || (perronVind = stationVinder(D.stations));
@@ -4973,14 +5011,14 @@ async function spoorAfstemmen(l) {
   if (afstemBezig) return; afstemBezig = true;
   melding(`Lijn ${l.nr}: vertrektijden afstemmen op het spoor…`, 4000);
   try {
-    const a = await zoekAfstemming(treinenVoorPlan(), l, net, spel.jaar, { bijStation: kruisPlek(), stationVan: perronVinder() });
+    const a = await zoekAfstemming(treinenVoorPlan(), l, net, spel.jaar, { bijStation: kruisPlek() });
     if (!a) { melding('Afstemmen lukte niet.'); return; }
-    if (a.kosten >= a.basis.kosten - 30) { melding(`Lijn ${l.nr}: de huidige vertrektijden zijn al het best (${Math.round(a.basis.wacht / 60)} min wachten per dag${a.basis.mislukt ? `, ${a.basis.mislukt} ritten zonder pad` : ''}). Een passeerspoor of dubbelspoor helpt dan meer.`, 8000); return; }
+    if (a.kosten >= a.basis.kosten - 30) { melding(`Lijn ${l.nr}: de huidige vertrektijden zijn al het best (${Math.round(a.basis.wacht / 60)} min wachten per dag, ${a.basis.dicht} ritten dicht op een andere trein${a.basis.mislukt ? `, ${a.basis.mislukt} ritten zonder pad` : ''}). Een passeerspoor of dubbelspoor helpt dan meer.`, 8000); return; }
     l.offset = (l.offset || 0) + a.s0; l.offsetTerug = (l.offsetTerug || 0) + a.s1;
     if (l.echt) l.aangepast = true;
     S.herbereken(l); padOpnieuwNodig(l);
     const tekst = [a.s0 ? `hele lijn ${a.s0 > 0 ? '+' : ''}${a.s0} min` : '', a.s1 ? `terugrichting ${a.s1 > 0 ? '+' : ''}${a.s1} min` : ''].filter(Boolean).join(', ');
-    melding(`Lijn ${l.nr} afgestemd (${tekst}): wachten ${Math.round(a.basis.wacht / 60)} → ${Math.round(a.wacht / 60)} min per dag${a.basis.mislukt || a.mislukt ? `, ritten zonder pad ${a.basis.mislukt} → ${a.mislukt}` : ''}.`, 9000);
+    melding(`Lijn ${l.nr} afgestemd (${tekst}): wachten ${Math.round(a.basis.wacht / 60)} → ${Math.round(a.wacht / 60)} min per dag, ritten dicht op een andere trein ${a.basis.dicht} → ${a.dicht}${a.basis.mislukt || a.mislukt ? `, ritten zonder pad ${a.basis.mislukt} → ${a.mislukt}` : ''}.`, 9000);
     ververs();
   } finally { afstemBezig = false; }
 }
@@ -5003,12 +5041,12 @@ let planSig = '', planLoopt = null, stationBij = null;
 function spoorPlannen() {
   if (!spel || !net) return;
   const treinen = treinenVoorPlan();
-  const sig = spel.jaar + '|' + (spel.spoor || []).filter(s => s.passeer && s.klaar).length + '|' + treinen.map(({ lijn: l }) => `${l.id || l.sleutel}:${l.vertrek?.[0]?.length || 0},${l.vertrek?.[1]?.length || 0},${l.vertrek?.[0]?.[0] ?? ''}:${Math.round((l.tr || [l.t])[0]?.at(-1) || 0)}:${l.ai ? '' : l.route?.pts?.length || 0}:${l.actief === false ? 0 : 1}`).join('|');
+  const sig = spel.jaar + '|' + (spel.spoor || []).filter(s => s.passeer && s.klaar).length + '|' + treinen.map(({ lijn: l }) => `${l.id || l.sleutel}:${l.vertrek?.[0]?.length || 0},${l.vertrek?.[1]?.length || 0},${l.vertrek?.[0]?.[0] ?? ''}:${l.ai ? Math.round(l.t?.at(-1) || 0) : Math.round((l.tr || []).flat().reduce((a, x, i) => a + x * (i % 7 + 1), 0)) + JSON.stringify(l.halteWacht || 0)}:${l.ai ? '' : l.route?.pts?.length || 0}:${l.actief === false ? 0 : 1}`).join('|');
   if (sig === planSig) return;
   if (planLoopt?.sig === sig) return; // dezelfde planning loopt al: laten afmaken (niet elke 2,5 s opnieuw beginnen)
   if (planLoopt) planLoopt.stop = true;
   const taak = { stop: false, sig }; planLoopt = taak; globalThis.__planStarts = (globalThis.__planStarts || 0) + 1;
-  planAlles(treinen, net, spel.jaar, { stop: () => taak.stop, bijStation: kruisPlek(), stationVan: perronVinder() }).then(r => { if (taak.stop || !r) return; planSig = sig; planLoopt = null; if (paneelSoort === 'lijn') ververs(); }).catch(e => { console.error(e); planLoopt = null; planSig = sig; });
+  planAlles(treinen, net, spel.jaar, { stop: () => taak.stop, bijStation: kruisPlek() }).then(r => { if (taak.stop || !r) return; planSig = sig; planLoopt = null; if (paneelSoort === 'lijn') ververs(); }).catch(e => { console.error(e); planLoopt = null; planSig = sig; });
 }
 function zetTijd(aan) { tijdLoopt = aan; $('b-tijdknop').setAttribute('aria-pressed', String(aan)); $('b-tijdstand').textContent = aan ? '▶' : '❚❚'; }
 function zetSnelheid(s) { if (!s) return zetTijd(false); snelheid = s; zetTijd(true); document.querySelectorAll('.snelheid button').forEach(b => b.classList.toggle('aan', +b.dataset.s === s)); }
