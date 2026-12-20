@@ -4772,7 +4772,7 @@ function sporenBij(st) {
 const spoorTakCache = new Map();
 const opTak = (t, x, y) => { let b = null; const p = t.pts; for (let k = 2; k < p.length; k += 2) { const ax = p[k - 2], ay = p[k - 1], dx = p[k] - ax, dy = p[k + 1] - ay, l2 = dx * dx + dy * dy || 1e-9, f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)), px = ax + dx * f, py = ay + dy * f, d = Math.hypot(x - px, y - py); if (!b || d < b.d) b = { x: px, y: py, d }; } return b; };
 function spoorTak(st, code) {
-  const sl = `${stationSleutel(st)}#${code}#${spel.jaar}#${net.takken.length}`; if (spoorTakCache.has(sl)) return spoorTakCache.get(sl);
+  const sl = `${stationSleutel(st)}#${code}#${spel.jaar}#${net.takken.length}#${net.eigen.length}`; if (spoorTakCache.net !== net) { spoorTakCache.clear(); spoorTakCache.net = net; } if (spoorTakCache.has(sl)) return spoorTakCache.get(sl);
   const kand = [], ci = Math.floor(st.x / 1000), cj = Math.floor(st.y / 1000), refs = e => e.ref.split(/[;,/]/).map(x => x.trim());
   for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const e of D.spoorNr?.get(i + ',' + j) || []) {
     const m = e.pts.length / 2 | 0, mx = e.pts[(m >> 1) * 2], my = e.pts[(m >> 1) * 2 + 1]; const d = Math.hypot(mx - st.x, my - st.y); if (d < 700) kand.push({ ...e, mx, my, d }); }
