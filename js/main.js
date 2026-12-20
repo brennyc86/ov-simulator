@@ -103,6 +103,16 @@ function stationsJaren(lijst) {
     if (b > (st.b || 0)) st.b = b;
   }
 }
+// De dienstregeling noemt alleen sporen waar nu treinen stoppen; een perronspoor dat er wel ligt maar nu niet gebruikt
+// wordt (Hilversum spoor 1) komt uit de perronnummers van OSM. Nummers ver boven de rest horen bij iets anders (metro).
+function metOsmPerrons(x, y, c) {
+  const heel = new Set(c.map(basis)), max = Math.max(0, ...[...heel].map(Number).filter(Number.isFinite)), extra = new Set();
+  const ci = Math.floor(x / 1000), cj = Math.floor(y / 1000);
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const e of D.spoorNr.get(i + ',' + j) || []) {
+    if (e.soort) continue; const m = (e.pts.length >> 2) * 2; if (Math.hypot(e.pts[m] - x, e.pts[m + 1] - y) > 400) continue;
+    for (const r of e.ref.split(/[;,/]/).map(t => t.trim())) if (/^[1-9]\d?[a-z]?$/.test(r) && !heel.has(basis(r)) && +basis(r) <= max + 2) extra.add(r); }
+  return extra.size ? [...c, ...extra] : c;
+}
 async function laadData() {
   // spoornet per provincie (data/spoor/index.json): pas bij de start van een spel laden wat nodig is; anders het hele net
   D.spoorIndex = (await json('data/spoor/index.json'))?.delen || null;
@@ -113,7 +123,7 @@ async function laadData() {
   for (const [soort, ref, x0, y0, ...d] of snr?.s || []) { const pts = [x0, y0]; let x = x0, y = y0; for (let k = 0; k < d.length; k += 2) { x += d[k]; y += d[k + 1]; pts.push(x, y); }
     const k = Math.floor(x0 / 1000) + ',' + Math.floor(y0 / 1000); if (!D.spoorNr.has(k)) D.spoorNr.set(k, []); D.spoorNr.get(k).push({ soort, ref: String(ref), pts }); }
   D.echteSporen = new Map(); // echte perronsporen per treinstation (GTFS), op een raster van 1 km
-  for (const [n, x, y, c] of sj?.s || []) { const k = Math.floor(x / 1000) + ',' + Math.floor(y / 1000); if (!D.echteSporen.has(k)) D.echteSporen.set(k, []); D.echteSporen.get(k).push({ n, x, y, c }); }
+  for (const [n, x, y, c] of sj?.s || []) { const k = Math.floor(x / 1000) + ',' + Math.floor(y / 1000); if (!D.echteSporen.has(k)) D.echteSporen.set(k, []); D.echteSporen.get(k).push({ n, x, y, c: metOsmPerrons(x, y, c) }); }
   D.grenzen = gz; // land, provincie, regio en gemeente (voor het territorium en het kiezen van een lege regio)
   // bestemmingen (musea, zwembaden, winkelcentra ...) voor de kaart en voor opdrachten
   D.voorz = (vz?.v || []).map(([n, x, y, k]) => ({ n, x, y, s: vz.soorten[k] })).filter(v => v.s !== 'bedrijventerrein');

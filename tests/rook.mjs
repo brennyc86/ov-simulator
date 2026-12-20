@@ -174,7 +174,7 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
   log('sporen klaar | fouten tot nu:', fouten.length ? fouten.slice(0, 3).join(' || ').slice(0, 400) : 'geen'); wz(`[data-wijzig="lijn-nr"][data-id="${l.id}"]`, nrOud); } }
   // rijden naar het gekozen perronspoor (Hilversum heen spoor 5, terug spoor 1): over de wissels, niet door een perron;
   // de lijn op de kaart splitst alleen waar heen en terug echt uit elkaar gaan
-  { const T = globalThis.__ovTest, hv = T.stations.find(x => x.n === 'Hilversum' && x.s === 'trein'), { rijBanen } = await import('../js/spoorvolg.js');
+  { const T = globalThis.__ovTest, sp = T.spel, hv = T.stations.find(x => x.n === 'Hilversum' && x.s === 'trein'), { rijBanen } = await import('../js/spoorvolg.js');
     const hl = hv && sp.lijnen.find(x => x.modus === 'trein' && x.actief && x.vertrek?.[1]?.length && x.haltes.some((h, k) => k > 0 && k < x.haltes.length - 1 && Math.hypot(h.x - hv.x, h.y - hv.y) < 300));
     if (!hl) log('geen eigen treinlijn door Hilversum');
     else { const hi = hl.haltes.findIndex(h => Math.hypot(h.x - hv.x, h.y - hv.y) < 300), hn = hl.haltes[hi].naam, st = { naam: hv.n, x: hv.x, y: hv.y, p: hv.p };
