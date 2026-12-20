@@ -59,6 +59,10 @@ jobs:
             rm -f /tmp/$1.zip
           done
           exit 0
+      - name: Spoornummers uit OSM (perronranden en sporen met een nummer)
+        continue-on-error: true
+        timeout-minutes: 40
+        run: python3 -u tools/spoornummers.py --uit uit
       - uses: actions/upload-artifact@v4
         with:
           name: gtfs
