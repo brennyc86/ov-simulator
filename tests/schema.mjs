@@ -30,7 +30,6 @@ export function vergelijk(l, perRit = false) {
       if (perRit) log(`  r${r} ${S.klok(v)} max ${top.toFixed(1)}`); } }
   return `${uit.ritten} ritten${uit.uitval ? ` (+${uit.uitval} vallen uit)` : ''}, gem. verschil ${(uit.som / uit.n).toFixed(2)} min, grootste ${uit.max.toFixed(1)} min, ${(uit.over / uit.n * 100).toFixed(0)}% van de haltetijden > 30 s${uit.gemist ? `, ${uit.gemist} niet gemeten` : ''}`;
 }
-const waarom = {}; 
 if (wie === 'nieuw') {
   const lijn = (nr, namen, typeId, extra = {}) => { const h = namen.map(st); const route = net.route([h[0].x, h[0].y], [h.at(-1).x, h.at(-1).y], 'trein', 2026);
     const l = S.maakLijn(sp, { nr, naam: namen[0] + ' - ' + namen.at(-1), modus: 'trein', typeId, haltes: h.map(s => ({ naam: s.n, x: s.x, y: s.y })), route, interval: { vroeg: 30, ochtendspits: 30, dal: 30, avondspits: 30, avond: 30 } }); l.paden = 9; Object.assign(l, extra); S.herbereken(l); return l; };
@@ -48,5 +47,28 @@ await tot(() => !T.planBezig?.(), 600000);
 log('lijnen van anderen:', AI.lijnen.length, '| treinlijnen:', AI.lijnen.filter(l => l.modus === 'trein').length);
 for (const l of lijnen()) { log(l.nr, l.naam, '|', vergelijk(l), '| plan', JSON.stringify({ ...l._kruis, mislukte: undefined }));
   const per = {}; for (const [sl, w] of l._ritWacht || []) for (const q of w) { const h = q.h >= 0 ? l.haltes[+sl[0] ? l.haltes.length - 1 - q.h : q.h].naam : 'sein'; (per[h] ||= []).push(q.w); } log('   wachten:', Object.entries(per).map(([h, x]) => `${h} ${x.length}x gem ${(x.reduce((a, b) => a + b, 0) / x.length / 60).toFixed(1)} max ${Math.max(...x) / 60}`).join('; ')); }
+if (wie === 'nieuw') { // twee treinen tegelijk in Hilversum, te langzaam materieel, knop automatisch, opslaan, oud spel
+  const [a, b] = lijnen(), V = await import('../js/vloot.js'), pan = () => document.getElementById('paneel-inhoud'), eis = (ok, t) => { log(ok ? 'goed:' : 'FOUT:', t); if (!ok) fouten.push(t); };
+  let samen = 0, ver = 1e9; const hi = l => l.haltes.findIndex(h => h.naam === 'Hilversum');
+  for (const v of a.vertrek[0]) { const tm = v + S.ritPlan(a, 0).weg[hi(a)] / 60 - 0.2, w = b.vertrek[0].find(x => Math.abs(x + S.ritPlan(b, 0).weg[hi(b)] / 60 - tm) < 1); if (w == null) continue;
+    const p = S.ritPositie(a, 0, v, tm), q = S.ritPositie(b, 0, w, tm); if (p?.staat && q?.staat) { samen++; ver = Math.min(ver, Math.hypot(p.x - q.x, p.y - q.y)); } }
+  eis(samen > 10 && ver > 3, `${samen} keer staan twee treinen uit verschillende richtingen tegelijk in Hilversum, minstens ${ver.toFixed(0)} m uit elkaar`);
+  const type = a.typeId, traag = Object.values(V.TYPE).find(t => t.id === 'mat36'), tr0 = JSON.stringify(a.tr);
+  T.openPaneel('lijn', a); T.materieelZetten(a, { typeId: traag.id }); T.openPaneel('lijn', a); await wacht(50);
+  const knop = k => pan().querySelector(`[data-actie="${k}"][data-id="${a.id}"]`);
+  eis(a.typeId === type && /haalt dit schema niet/.test(pan().textContent) && knop('wens-opslaan').hasAttribute('disabled'), 'te langzaam materieel: melding, en opslaan kan nog niet');
+  eis(JSON.stringify(a.tr) === tr0, 'het schema is niet vanzelf veranderd');
+  pan().querySelector('#krap-' + a.id + ' [data-actie="schema-auto"]').click(); await wacht(50);
+  eis(!S.teKrap(a, [traag.id]).length && a.typeId === type && !knop('wens-opslaan').hasAttribute('disabled'), 'na de knop past het schema, materieel nog niet opgeslagen');
+  knop('wens-opslaan').click(); await wacht(50); eis(a.typeId === traag.id && !a._wens, 'opgeslagen met nieuw materieel');
+  const tt = S.ritTijden(a, 0), b0 = a.vertrek[0][0] % 60, inv = pan().querySelector('[data-wijzig="schema-aan"][data-r="0"][data-i="2"]'), zet = v => { inv.value = v; inv.dispatchEvent(new window.Event('change')); };
+  const voor = JSON.stringify(a.tr); zet(`H:${String(Math.floor(b0 + tt[2].aan) - 4).padStart(2, '0')}`); await wacht(50); eis(JSON.stringify(a.tr) === voor, 'te vroege aankomst wordt geweigerd');
+  // oud spel: tijden zoals versie 1.128 ze na het laden uitrekende
+  const fs = await import('fs'), { execSync } = await import('child_process'); fs.writeFileSync('js/_oud_spel.js', execSync('git show d6b1f1c:js/spel.js'));
+  try { const O = await import('../js/_oud_spel.js'); O.zetNet(net); O.zetPlaatsenVoorSnelheid(T.plaatsen);
+    for (const [modus, typeId, bron] of [['trein', 'virm6', a], ['trein', 'sng4', b], ['bus', 'citealle', b]]) { const basis = () => ({ id: 'x', nr: '1', modus, typeId, haltes: bron.haltes.map(h => ({ ...h })), route: { pts: bron.route.pts, lengte: bron.route.lengte }, interval: { dal: 30 }, eerste: 360, laatste: 1380, offset: 0, halteWacht: { '0:2': 3 }, aankomstWens: { '0:3': 3600 } });
+      const x = basis(), y = basis(); O.herbereken(x); y._oud = true; S.herbereken(y); const d = Math.max(...[0, 1].flatMap(r => x.tr[r].map((t, i) => Math.abs(t - y.tr[r][i])))); S.herbereken(y); const z = JSON.parse(JSON.stringify({ ...y, _minima: 0, _plan: 0, _th: 0 })); S.herbereken(z);
+      const d2 = Math.max(...[0, 1].flatMap(r => x.tr[r].map((t, i) => Math.abs(t - z.tr[r][i])))); eis(d < 2 && d2 < 2, `oud spel ${modus} ${typeId}: schema hooguit ${d.toFixed(1)} s anders, na opnieuw opslaan en laden ${d2.toFixed(1)} s; te krap: ${S.teKrap(z).length}`); }
+  } finally { fs.unlinkSync('js/_oud_spel.js'); } }
 zetRaf(false);
 console.log(fouten.length ? `FOUTEN (${fouten.length}):\n` + fouten.slice(0, 8).join('\n---\n') : 'GEEN FOUTEN'); process.exit(fouten.length ? 1 : 0);
