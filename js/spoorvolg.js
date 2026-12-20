@@ -168,6 +168,13 @@ function afstandTot(p, x, y) { // kleinste afstand van (x,y) tot de lijn p
   for (let k = 2; k < p.length; k += 2) { const ax = p[k - 2], ay = p[k - 1], dx = p[k] - ax, dy = p[k + 1] - ay, f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1e-9))); d = Math.min(d, Math.hypot(x - ax - dx * f, y - ay - dy * f)); }
   return d;
 }
+// extra punten op lange rechte stukken (hooguit 10 m uit elkaar): de stopplek van een trein ligt altijd op een punt
+function verdicht(q) {
+  const uit = [q[0], q[1]];
+  for (let k = 2; k < q.length; k += 2) { const dx = q[k] - q[k - 2], dy = q[k + 1] - q[k - 1], l = Math.hypot(dx, dy); if (l < 0.01) continue;
+    const m = Math.ceil(l / 10); for (let f = 1; f <= m; f++) uit.push(q[k - 2] + dx * f / m, q[k - 1] + dy * f / m); }
+  return uit;
+}
 function viaPerron(net, p, n, doel, modus, jaar, mis) {
   for (let i = 0; i < n; i++) {
     let d = doel(i); if (!d) continue;
@@ -176,7 +183,7 @@ function viaPerron(net, p, n, doel, modus, jaar, mis) {
     if (bd > 400) continue; // geen halte op deze route
     const langs = t => { for (let k = 0; k < cum.length; k++) if (Math.abs(cum[k] - cum[j]) < 120 && afstandTot(t.pts, p[k * 2], p[k * 2 + 1]) > 1.5) return false; return true; };
     // kant: -1 = aankomst, 1 = vertrek; geeft { k: punt van de route, pts } of null (omweg of geen verbinding)
-    const been = kant => { const D = [d.x, d.y]; if (j === (kant < 0 ? 0 : cum.length - 1)) return { k: j, pts: D };
+    const been = kant => { const D = [d.x, d.y]; if (kant < 0 ? !i || !j : i === n - 1 || j === cum.length - 1) return { k: kant < 0 ? 0 : cum.length - 1, pts: D }; // begin- of eindpunt
       for (const af of [700, 1300, 2200]) {
         let k = j; while (k > 0 && k < cum.length - 1 && Math.abs(cum[j] - cum[k]) < af) k += kant;
         const Q = [p[k * 2], p[k * 2 + 1]], L = Math.abs(cum[j] - cum[k]), t = net.dichtsteTak(Q[0], Q[1], modus, jaar, 30)?.t, straal = L * 1.3 + 200;
@@ -191,7 +198,7 @@ function viaPerron(net, p, n, doel, modus, jaar, mis) {
     if (!b) { mis.push(i); // geen wissels naar dat spoor vanuit deze richting: dan netjes over het spoor waar hij al rijdt
       const q = net.dichtsteTak(p[j * 2], p[j * 2 + 1], modus, jaar, 30); if (!q || langs(q.t)) continue;
       d = q; a = been(-1); b = a && been(1); if (!b) continue; }
-    p = [...p.slice(0, a.k * 2), ...a.pts, ...b.pts.slice(2), ...p.slice(b.k * 2 + 2)];
+    p = [...p.slice(0, a.k * 2), ...verdicht([...a.pts, ...b.pts.slice(2)]), ...p.slice(b.k * 2 + 2)];
   }
   return p;
 }

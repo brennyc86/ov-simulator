@@ -175,15 +175,15 @@ if (process.env.JAARCHECK) { const net = globalThis.__ovTest.net, j = +process.e
   // rijden naar het gekozen perronspoor (Hilversum heen spoor 5, terug spoor 1): over de wissels, niet door een perron;
   // de lijn op de kaart splitst alleen waar heen en terug echt uit elkaar gaan
   { const T = globalThis.__ovTest, sp = T.spel, hv = T.stations.find(x => x.n === 'Hilversum' && x.s === 'trein'), { rijBanen } = await import('../js/spoorvolg.js');
-    const hl = hv && sp.lijnen.find(x => x.modus === 'trein' && x.actief && x.vertrek?.[1]?.length && x.haltes.some((h, k) => k > 0 && k < x.haltes.length - 1 && Math.hypot(h.x - hv.x, h.y - hv.y) < 300));
-    if (!hl) log('geen eigen treinlijn door Hilversum');
+    const hl = hv && sp.lijnen.find(x => x.modus === 'trein' && x.actief && x.vertrek?.[1]?.length && x.haltes.some(h => h.naam === 'Utrecht Centraal') && x.haltes.some((h, k) => k > 0 && k < x.haltes.length - 1 && Math.hypot(h.x - hv.x, h.y - hv.y) < 300));
+    if (!hl) log('geen eigen treinlijn Hilversum-Utrecht'); // van en naar Utrecht is elk spoor bereikbaar, vanuit Baarn niet
     else { const hi = hl.haltes.findIndex(h => Math.hypot(h.x - hv.x, h.y - hv.y) < 300), hn = hl.haltes[hi].naam, st = { naam: hv.n, x: hv.x, y: hv.y, p: hv.p };
       hl.perron = { ...(hl.perron || {}), [`0:${hn}`]: '5', [`1:${hn}`]: '1' };
       const t5 = T.spoorTak(st, '5'), t1 = T.spoorTak(st, '1');
       rijBanen(T.net, hl, sp.jaar, T.perronDoel(hl));
       const meet = (pts, doel) => { let bd = Infinity, door = 0, n = 0; for (let k = 2; k < pts.length; k += 2) { const ax = pts[k - 2], ay = pts[k - 1], L = Math.hypot(pts[k] - ax, pts[k + 1] - ay);
           if (Math.hypot(ax - hv.x, ay - hv.y) > 600) continue;
-          for (let f = 0; f < 1; f += Math.min(1, 2 / (L || 1))) { const x = ax + (pts[k] - ax) * f, y = ay + (pts[k + 1] - ay) * f; n++; if (T.perronOp(x, y, 0.8)) door++; if (doel) bd = Math.min(bd, Math.hypot(x - doel.x, y - doel.y)); } }
+          for (let f = 0; f < 1; f += Math.min(1, 2 / (L || 1))) { const x = ax + (pts[k] - ax) * f, y = ay + (pts[k + 1] - ay) * f; n++; const nx = -(pts[k + 1] - ay) / (L || 1), ny = (pts[k] - ax) / (L || 1); if ([-1, 1].every(z => T.perronOp(x + nx * z, y + ny * z, 0.8))) door++; if (doel) bd = Math.min(bd, Math.hypot(x - doel.x, y - doel.y)); } }
         return { bd: Math.round(bd * 10) / 10, door, n }; };
       const mh = hl._banen && meet(hl._banen[0].route.pts, t5), mt = hl._banen && meet(hl._banen[1].route.pts, t1), v = T.lijnVorm(hl);
       const lengte = c => c.reduce((s2, [lo, la], k) => k ? s2 + Math.hypot((lo - c[k - 1][0]) * 68000, (la - c[k - 1][1]) * 111000) : 0, 0);
