@@ -2958,8 +2958,8 @@ function wijzig(w, i) {
       if (i.value) l.perron[k] = i.value; else delete l.perron[k]; if (!Object.keys(l.perron).length) delete l.perron;
       const sp = sporenBij({ naam: i.dataset.st, x: +i.dataset.x, y: +i.dataset.y, p: +i.dataset.p }), x = sp.toe.get(perronSleutel(l, +i.dataset.r));
       banenOpnieuw(+i.dataset.x, +i.dataset.y);
-      if (i.value && l.modus === 'trein' && l.vertrek?.[1]?.length) { rijBanen(net, l, spel.jaar, perronDoel(l)); const r = +i.dataset.r, volg = r ? [...l.haltes].reverse() : l.haltes;
-        if (l._perronMis?.[r].some(m => volg[m].naam === i.dataset.h)) melding(`Vanuit deze richting liggen er geen wissels naar spoor ${i.value}. De trein rijdt op de kaart over het spoor waar hij wel kan komen.`, 8000); }
+      if (l.modus === 'trein' && l.vertrek?.[1]?.length) { rijBanen(net, l, spel.jaar, perronDoel(l)); const r = +i.dataset.r, volg = r ? [...l.haltes].reverse() : l.haltes;
+        if (i.value && l._perronMis?.[r].some(m => volg[m].naam === i.dataset.h)) melding(`Vanuit deze richting liggen er geen wissels naar spoor ${i.value}. De trein rijdt op de kaart over het spoor waar hij wel kan komen.`, 8000); }
       if (x?.botst.length) melding(`Let op: op spoor ${x.spoor} staat dan ook ${x.botst.map(b => 'lijn ' + (sp.info.get(b)?.l.nr || '?')).join(', ')}. Kies een ander spoor of verschuif de tijden.`, 7000);
       break; }
     case 'sporen-aantal': { const k = i.dataset.k, n = Math.max(0, Math.min(40, Math.round(+i.value || 0))); spel.sporenAantal = spel.sporenAantal || {};
@@ -4795,7 +4795,7 @@ function perronDoel(l) {
     const st = { naam: sv.st.n, x: sv.st.x, y: sv.st.y, p: sv.st.p }, code = sporenBij(st).toe.get(perronSleutel(l, r))?.spoor; return code ? spoorTak(st, code) : null; };
 }
 // na een andere spoorkeuze: de rijbanen van de eigen treinlijnen bij dat station opnieuw uitrekenen
-const banenOpnieuw = (x, y) => { for (const l2 of spel.lijnen) if (l2.modus === 'trein' && l2.haltes?.some(h => Math.hypot(h.x - x, h.y - y) < 400)) { l2._banen = null; l2._banenVan = null; } };
+const banenOpnieuw = (x, y) => { for (const l2 of spel.lijnen) if (l2.modus === 'trein' && l2.haltes?.some(h => Math.hypot(h.x - x, h.y - y) < 400)) l2._banenVan = null; }; // _banen blijft staan tot de nieuwe klaar is, anders springt de kaartlijn even terug
 // spoor van een trein bij een station: keuzelijst voor eigen lijnen (auto of een vast spoor), met ⚠ als er tegelijk een andere trein staat
 function spoorKeuze(l, r, naam, st) {
   const sp = sporenBij(st), x = sp.toe.get(perronSleutel(l, r)); if (!x) return '';
